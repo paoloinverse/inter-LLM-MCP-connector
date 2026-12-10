@@ -1,0 +1,28 @@
+# --- Secrets / local credentials (never commit) ---
+.git-token
+.git-credentials
+*.token
+.env
+.env.*
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+.DS_Store
+
+# --- Local runtime artifacts ---
+*.local.json

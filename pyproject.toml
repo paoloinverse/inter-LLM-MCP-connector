@@ -1,0 +1,67 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "subagent-mcp"
+version = "0.1.0"
+description = "MCP server exposing external multimodal LLMs as configurable sub-agents, with a decoupled PySide6 control plane."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+authors = [{ name = "paoloinverse" }]
+keywords = ["mcp", "llm", "multimodal", "agents", "pyside6"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+    # SDK versions bounded to the majors resolved at SP-00 (spec drift guard, plans/SP-02 risk note).
+    "mcp>=2.3,<3",
+    "starlette>=1.10,<2",
+    "uvicorn>=0.56",
+    "pydantic>=2.14,<3",
+    "platformdirs>=4.14,<5",
+    "keyring>=25.7,<26",
+    "psutil>=7.2,<8",
+    "httpx>=0.29,<1",
+    "openai>=3.66,<4",
+    "anthropic>=2.20,<3",
+    "google-genai>=3.9,<4",
+    "aiofiles>=25.1,<26",
+    "filetype>=1.2,<2",
+    "cryptography>=51.0,<52",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.2",
+    "pytest-asyncio>=1.5,<2",
+    "ruff>=0.17,<1",
+]
+# gui = ["PySide6>=6.8"]  # added in SP-07 (deferred per SP-00 plan)
+# extract = ["pypdf", "python-docx"]  # text-extraction plugins, SP-03/SP-08
+
+[project.urls]
+Homepage = "https://github.com/paoloinverse/inter-LLM-MCP-connector"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/subagent_mcp"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "N", "UP", "B", "SIM", "C4"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra"
