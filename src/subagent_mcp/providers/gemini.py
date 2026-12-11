@@ -1,0 +1,305 @@
+"""Google Gemini adapter (SP-02, spec section 4.1).
+
+SDK surface facts this adapter is written against (google-genai 3.9, verified
+by introspection before coding):
+
+* async surface is ``client.aio``: ``models.list()`` (async-iterable pager),
+  ``models.generate_content(model=..., contents=..., config=...)``,
+  ``files.upload()``; ``client.aio.aclose()`` closes pooled transports,
+* thinking: ``types.ThinkingConfig(include_thoughts, thinking_budget,
+  thinking_level)`` with ``ThinkingLevel`` MINIMAL/LOW/MEDIUM/HIGH/XHIGH;
+  reasoning traces arrive as ``Part.thought == True``,
+* token accounting: ``usage_metadata.thoughts_token_count`` feeds
+  ``Usage.thinking_tokens``,
+* ``max_tokens`` maps to ``GenerateContentConfig.max_output_tokens``
+  (``HttpOptions.timeout`` is ``Optional[int]`` - the profile timeout is ceiled),
+* Files API: ``upload_file()`` is an **interface-only hook** here; the full
+  upload -> poll-ACTIVE -> infer -> cleanup lifecycle is SP-03 (spec 5.2).
+
+The SDK import is isolated inside :meth:`GeminiAdapter._build_client`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64 as b64
+import math
+import time
+from typing import Any
+
+from ..schema import (
+    Attachment,
+    CapabilityFlags,
+    ModelInfo,
+    NormalizedRequest,
+    NormalizedResponse,
+    Provider,
+    ReasoningEffort,
+    SourceType,
+    TextBlock,
+    ThinkingBlock,
+    Usage,
+)
+from .base import GEMINI_CAPABILITIES, BaseProviderAdapter
+from .errors import (
+    MissingAPIKeyError,
+    ProviderError,
+    ProviderRequestError,
+    UnsupportedAttachmentError,
+)
+from .sanitize import sanitize_parameters
+
+#: Kernel reasoning effort -> Gemini ``ThinkingLevel`` (MINIMAL/XHIGH have no
+#: kernel counterpart in v1 and are never produced here).
+_EFFORT_TO_THINKING_LEVEL = {
+    ReasoningEffort.LOW: "LOW",
+    ReasoningEffort.MEDIUM: "MEDIUM",
+    ReasoningEffort.HIGH: "HIGH",
+}
+
+
+class GeminiAdapter(BaseProviderAdapter):
+    """Adapter for Google Gemini via ``google.genai.Client.aio``."""
+
+    _default_provider = Provider.GEMINI
+    default_capabilities = GEMINI_CAPABILITIES
+
+    def _build_client(self) -> Any:
+        from google import genai  # local import: SDK-drift isolation
+        from google.genai import types as gt
+
+        if not self.api_key:
+            raise MissingAPIKeyError(
+                f"{self.provider}: no API key resolved for base_url {self.base_url!r}"
+            )
+        return genai.Client(
+            api_key=self.api_key,
+            http_options=gt.HttpOptions(
+                timeout=max(1, math.ceil(self.timeout_sec)),
+                base_url=self.base_url,
+            ),
+        )
+
+    async def aclose(self) -> None:
+        """Close the async client surface (owned clients only)."""
+        if self._client is not None and self._owns_client:
+            await self._client.aio.aclose()
+
+    # -- discovery ---------------------------------------------------------
+
+    async def _probe(self) -> Any:
+        return await self.client.aio.models.list()
+
+    async def list_models(self) -> list[ModelInfo]:
+        pager = await self.client.aio.models.list()  # coroutine -> AsyncPager
+        models: list[ModelInfo] = []
+        async for model in pager:
+            models.append(self._model_info(model))
+        return models
+
+    @staticmethod
+    def _model_info(model: Any) -> ModelInfo:
+        """Map an SDK ``Model`` row; ids keep the bare name (``models/`` stripped)."""
+        name = str(getattr(model, "name", "") or "")
+        model_id = name[len("models/"):] if name.startswith("models/") else name
+        derived: CapabilityFlags | None = None
+        if getattr(model, "thinking", None) is not None:
+            derived = CapabilityFlags(
+                thinking_control=bool(model.thinking),
+                thinking_budget=bool(model.thinking),
+            )
+        return ModelInfo(
+            id=model_id or name,
+            display_name=getattr(model, "display_name", None),
+            context_length=getattr(model, "input_token_limit", None),
+            capabilities=derived,
+        )
+
+    # -- Files API hook (interface only; lifecycle lands in SP-03) --------------
+
+    async def upload_file(self, *, filename: str, data: bytes, mime_type: str) -> Any:
+        """Upload via the Gemini Files API for large media (spec section 5.2).
+
+        Interface-only in SP-02: the full lifecycle (async ``files.upload()``,
+        polling until ``ACTIVE``, inference, ``finally`` cleanup) is implemented
+        and tested in SP-03, which owns path/URL resolution and MIME routing.
+        """
+        raise ProviderError(
+            "gemini: the Files API upload lifecycle lands in SP-03 (spec 5.2); "
+            f"SP-02 exposes the hook for {filename!r} ({mime_type}) only"
+        )
+
+    # -- request building ----------------------------------------------------
+
+    def _attachment_parts(self, attachment: Attachment) -> Any:
+        from google.genai import types as gt  # local import: SDK-drift isolation
+
+        provider = self.provider
+        caps = self.capabilities
+        mime = (attachment.mime_type or "").lower()
+        inline_allowed = (
+            mime.startswith("image/")
+            or mime.startswith("audio/")
+            or mime.startswith("video/")
+            or mime == "application/pdf"
+        )
+        if mime.startswith("image/"):
+            capability_enabled = caps.vision
+        elif mime.startswith("audio/"):
+            capability_enabled = caps.audio
+        elif mime.startswith("video/"):
+            capability_enabled = caps.video
+        elif mime == "application/pdf":
+            capability_enabled = caps.pdf
+        else:
+            capability_enabled = False
+
+        if attachment.source_type is SourceType.PATH:
+            raise UnsupportedAttachmentError(
+                provider,
+                "path attachments must be read (and uploaded via the Files API hook "
+                f"once SP-03 lands) before reaching the adapter (got {attachment.data!r})",
+            )
+        if attachment.source_type is SourceType.URL:
+            raise UnsupportedAttachmentError(
+                provider,
+                "URL inputs go through the Gemini Files API (SP-03 lifecycle); "
+                "inline base64 is the only direct source in SP-02",
+            )
+        if not inline_allowed:
+            raise UnsupportedAttachmentError(
+                provider, f"{mime or 'unknown mime type'} is not a native Gemini input"
+            )
+        if not capability_enabled:
+            raise UnsupportedAttachmentError(
+                provider, f"{mime} inputs are not enabled for this adapter (mime={mime})"
+            )
+        try:
+            raw = b64.b64decode(attachment.data, validate=True)
+        except Exception as exc:
+            raise UnsupportedAttachmentError(
+                provider, f"attachment {attachment.filename or '<unnamed>'} is not valid base64"
+            ) from exc
+        return gt.Part(inline_data=gt.Blob(mime_type=mime, data=raw))
+
+    def _build_contents(self, request: NormalizedRequest) -> list[Any]:
+        from google.genai import types as gt
+
+        parts: list[Any] = [gt.Part(text=request.prompt)]
+        parts.extend(self._attachment_parts(a) for a in request.attachments)
+        return [gt.Content(role="user", parts=parts)]
+
+    def _build_config(
+        self, request: NormalizedRequest, params: dict[str, Any]
+    ) -> Any:
+        from google.genai import types as gt
+
+        config_kwargs: dict[str, Any] = {}
+        if request.system_prompt:
+            config_kwargs["system_instruction"] = request.system_prompt
+        for key in (
+            "temperature",
+            "top_p",
+            "top_k",
+            "frequency_penalty",
+            "presence_penalty",
+            "seed",
+        ):
+            if key in params:
+                config_kwargs[key] = params[key]
+        if "max_tokens" in params:
+            config_kwargs["max_output_tokens"] = params["max_tokens"]
+        if "stop" in params:
+            config_kwargs["stop_sequences"] = params["stop"]
+        if params.get("response_format") is not None:
+            # Engine already downgraded json_schema -> json_object (kernel v1
+            # carries no schema payload).
+            config_kwargs["response_mime_type"] = "application/json"
+
+        thinking_budget = params.get("thinking_budget")
+        effort = params.get("reasoning_effort")
+        if request.include_thinking or thinking_budget is not None or effort is not None:
+            thinking_kwargs: dict[str, Any] = {}
+            if request.include_thinking:
+                thinking_kwargs["include_thoughts"] = True
+            if thinking_budget is not None:
+                thinking_kwargs["thinking_budget"] = thinking_budget
+            if effort is not None:
+                thinking_kwargs["thinking_level"] = gt.ThinkingLevel[
+                    _EFFORT_TO_THINKING_LEVEL[effort]
+                ]
+            config_kwargs["thinking_config"] = gt.ThinkingConfig(**thinking_kwargs)
+        return gt.GenerateContentConfig(**config_kwargs)
+
+    # -- response parsing ------------------------------------------------------
+
+    def _parse_response(
+        self, response: Any, include_thinking: bool
+    ) -> tuple[list[Any], list[str], Usage, str | None, str | None]:
+        blocks: list[Any] = []
+        warnings: list[str] = []
+        candidates = getattr(response, "candidates", None) or []
+        finish_reason: str | None = None
+        if not candidates:
+            warnings.append("provider returned no candidates")
+        else:
+            candidate = candidates[0]
+            reason = getattr(candidate, "finish_reason", None)
+            if reason is not None:
+                finish_reason = str(getattr(reason, "name", reason))
+            for part in getattr(getattr(candidate, "content", None), "parts", None) or []:
+                text = getattr(part, "text", None)
+                if not text:
+                    continue
+                if getattr(part, "thought", False):
+                    if include_thinking:
+                        blocks.append(ThinkingBlock(text=str(text)))
+                else:
+                    blocks.append(TextBlock(text=str(text)))
+
+        usage = Usage()
+        metadata = getattr(response, "usage_metadata", None)
+        if metadata is not None:
+            usage = Usage(
+                input_tokens=int(getattr(metadata, "prompt_token_count", 0) or 0),
+                output_tokens=int(getattr(metadata, "response_token_count", 0) or 0),
+                thinking_tokens=int(getattr(metadata, "thoughts_token_count", 0) or 0),
+            )
+        model_used = getattr(response, "model_version", None)
+        return blocks, warnings, usage, finish_reason, model_used
+
+    # -- main entry point ---------------------------------------------------------
+
+    async def complete(self, request: NormalizedRequest) -> NormalizedResponse:
+        started = time.perf_counter()
+        try:
+            sanitized = sanitize_parameters(
+                provider=self.provider,
+                flags=self.capabilities,
+                model=request.model,
+                params=request.parameters,
+            )
+            warnings: list[str] = list(sanitized.warnings)
+            contents = self._build_contents(request)
+            config = self._build_config(request, sanitized.params)
+            response = await self.client.aio.models.generate_content(
+                model=request.model, contents=contents, config=config
+            )
+            blocks, parse_warnings, usage, finish_reason, model_used = self._parse_response(
+                response, request.include_thinking
+            )
+            return NormalizedResponse(
+                request_id=request.request_id,
+                content=blocks,
+                usage=usage,
+                latency_ms=self.elapsed_ms(started),
+                warnings=warnings + parse_warnings,
+                model_used=model_used or request.model,
+                finish_reason=finish_reason,
+            )
+        except asyncio.CancelledError:
+            raise  # cancellation must propagate (spec 6.4)
+        except ProviderError:
+            raise
+        except Exception as exc:
+            raise ProviderRequestError(self.provider, request.model, exc) from exc
