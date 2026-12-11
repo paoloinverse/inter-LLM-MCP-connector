@@ -8,6 +8,9 @@ Contract v1 contents: enums, ``QueryParameters``, ``Attachment``,
 ``ProfileConfig`` family, ``CapabilityFlags``, ``ModelInfo``, content blocks
 (``TextBlock``/``ThinkingBlock``/``MediaBlock``), ``Usage``, ``SavedFile``,
 ``NormalizedRequest``/``NormalizedResponse`` and MCP tool I/O models.
+
+SP-01 added ``schema.state`` (``FileIOPolicy``, ``AppState`` — the persisted
+``state.json`` contents) as an *additive* change; the contract version stays 1.
 """
 
 from .attachments import Attachment
@@ -25,6 +28,7 @@ from .responses import (
     ThinkingBlock,
     Usage,
 )
+from .state import DEFAULT_MAX_INLINE_BASE64_BYTES, AppState, FileIOPolicy
 from .tools import (
     ListModelsResponse,
     ListProfilesResponse,
@@ -35,6 +39,7 @@ from .tools import (
 )
 
 #: Integer version of the kernel contract; bumped only with a CHANGELOG entry.
+#: Additive modules (e.g. ``state`` in SP-01) do not bump it.
 KERNEL_CONTRACT_VERSION = 1
 
 __all__ = [
@@ -53,6 +58,10 @@ __all__ = [
     "ResponsePolicy",
     "ProfileDefaults",
     "ProfileConfig",
+    # persisted state (SP-01, additive)
+    "DEFAULT_MAX_INLINE_BASE64_BYTES",
+    "AppState",
+    "FileIOPolicy",
     # capabilities & models
     "CapabilityFlags",
     "ModelInfo",
