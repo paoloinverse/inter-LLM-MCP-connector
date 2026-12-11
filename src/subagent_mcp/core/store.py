@@ -121,6 +121,34 @@ def atomic_write_text(path: Path, text: str) -> None:
         pass
 
 
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Write *data* to *path* atomically: temp file in the same dir + ``os.replace``.
+
+    Binary sibling of :func:`atomic_write_text` (added in SP-03 for the output
+    artifact sink): same mkstemp + fsync + replace durability guarantees.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+    try:  # best-effort durability of the directory entry itself
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
+
+
 class ProfileStore:
     """CRUD for ``profiles/*.json`` plus the ``state.json`` pointer (SP-01).
 

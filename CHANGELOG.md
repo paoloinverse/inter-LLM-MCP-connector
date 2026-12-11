@@ -8,6 +8,53 @@ a touch of every dependent sub-plan.
 ## [Unreleased]
 
 ### Added
+- SP-03: multimodal & file pass-through pipeline (spec §5, plans/SP-03) —
+  `subagent_mcp.core.files` / `core.mimerouter` / `core.artifacts` and
+  `providers.gemini_files` (kernel schema untouched, contract stays v1):
+  * `AttachmentResolver` resolves all three `Attachment.source_type` values:
+    `path` (aiofiles capped streaming reads at cap+1, allowlist enforced after
+    `Path.resolve()` so `..`/symlink escapes are caught; empty allowlist =>
+    CWD-sandbox default policy), `base64` (strict `validate=True` decode,
+    4 MB inline cap on decoded size), `url` (pass-through as a kernel URL
+    attachment only when `CapabilityFlags.url_inputs` and the MIME class is
+    media; otherwise streaming httpx download with SSRF guard — default on,
+    blocks private/loopback/link-local/reserved/multicast/unspecified, re-checked
+    per redirect hop — plus a hard size cap; `MockTransport`-injectable).
+    MIME precedence: `filetype` magic > explicit hint > `mimetypes` guess >
+    `application/octet-stream` (magic wins on mismatch, spec 5.1).
+  * `MIMERouter` routes by capability: image/audio/video/PDF -> kernel
+    `Attachment` (base64 inline or URL pass-through) gated by `vision`/`audio`/
+    `video`/`pdf`; text/code/JSON -> UTF-8 `TextBlock` with deterministic header
+    `--- attachment: {filename} ({mime}, {size} bytes) ---` (BOM stripped);
+    binaries -> `UnsupportedMIMEError` unless an extraction plugin
+    (`pypdf`, `python-docx`; header gains `, extracted via {plugin}`) yields
+    text — plugins behind the new `extract` optional extra.
+  * `ArtifactSink.save()` writes returned binaries atomically
+    (`store.atomic_write_bytes`, new binary sibling of SP-01's
+    `atomic_write_text`) to `<output_dir>/<request_id>/<filename>`, emits the
+    exact spec 3.2 URI `subagent://outputs/{request_id}/{filename}` as a kernel
+    `SavedFile` (-> `NormalizedResponse.saved_files`) plus an inline
+    `MediaBlock` when at/under the 4 MB default threshold; collisions get a
+    deterministic `{stem}--{n}{ext}` suffix; request ids and filenames are
+    validated (path/URI-unsafe characters rejected); default output dir is
+    `platformdirs.user_data_dir("subagent-mcp")/outputs`.
+  * `GeminiFileLifecycle.run()`: upload all -> poll all to `ACTIVE` (timeout +
+    exponential backoff 0.5s..8s; `FAILED` -> `ProviderError`) -> run inference
+    callback -> cleanup in `finally` (best-effort deletes, errors routed to an
+    optional callback, never mask the main exception). Consumes the SP-02
+    `GeminiAdapter` hook, now implemented (`upload_file` via `BytesIO` +
+    `UploadFileConfig`, plus thin `get_file`/`delete_file`); `build_file_part()`
+    helper produces `gt.Part(file_data=FileData(file_uri=...))` for SP-04.
+  * `core.errors` additions (all under `SubAgentMCPError`): `FilePipelineError`
+    family (`AttachmentReadError`, `AttachmentNotAllowedError`,
+    `AttachmentTooLargeError`, `AttachmentDecodeError`, `UnsupportedMIMEError`,
+    `URLFetchError`) and `ArtifactError`.
+  * `pyproject.toml`: enabled the `extract` optional extra (`pypdf`,
+    `python-docx`) that was reserved for SP-03/SP-08.
+  * Tests: resolver (caps/allowlist/SSRF/MIME precedence, `MockTransport`),
+    routing-table goldens per capability set, Gemini lifecycle order incl.
+    cleanup-on-failure with injected clock/sleep, artifact round-trip + URI
+    template — all offline.
 - SP-02: provider adapters + parameter sanitization (spec §4.1/§4.2, plans/SP-02) —
   `subagent_mcp.providers`:
   * `BaseProviderAdapter`: `list_models` / `complete(NormalizedRequest) -> NormalizedResponse`

@@ -346,6 +346,10 @@ class FakeGeminiClient:
         generate_error: BaseException | None = None,
         models_pager: Any = None,
         models_error: BaseException | None = None,
+        files_states: list[str] | None = None,
+        files_upload_error: BaseException | None = None,
+        files_get_error: BaseException | None = None,
+        files_delete_error: BaseException | None = None,
     ) -> None:
         self._generate_result = generate_result
         self._generate_error = generate_error
@@ -354,6 +358,15 @@ class FakeGeminiClient:
         self._models_error = models_error
         self.models_list_calls = 0
         self.aclose_calls = 0
+        # Files API surface (SP-03 lifecycle); states drive successive get() calls.
+        self._files_states = files_states or ["ACTIVE"]
+        self._files_get_index = 0
+        self._files_upload_error = files_upload_error
+        self._files_get_error = files_get_error
+        self._files_delete_error = files_delete_error
+        self.files_upload_calls: list[dict[str, Any]] = []
+        self.files_get_calls: list[str] = []
+        self.files_delete_calls: list[str] = []
 
         client = self
 
@@ -370,8 +383,39 @@ class FakeGeminiClient:
                     raise client._models_error
                 return client._models_pager
 
+        class _AsyncFiles:
+            async def upload(self, *, file: Any, config: Any = None) -> Any:
+                data = file.read() if hasattr(file, "read") else b""
+                client.files_upload_calls.append(
+                    {"data": data, "mime_type": getattr(config, "mime_type", None),
+                     "display_name": getattr(config, "display_name", None)}
+                )
+                if client._files_upload_error is not None:
+                    raise client._files_upload_error
+                return SimpleNamespace(
+                    name=f"files/{len(client.files_upload_calls)}",
+                    uri=f"https://files.example/{len(client.files_upload_calls)}",
+                    size_bytes=len(data),
+                )
+
+            async def get(self, *, name: str, config: Any = None) -> Any:
+                client.files_get_calls.append(name)
+                if client._files_get_error is not None:
+                    raise client._files_get_error
+                states = client._files_states
+                idx = min(client._files_get_index, len(states) - 1)
+                client._files_get_index += 1
+                return SimpleNamespace(name=name, state=states[idx], error=None)
+
+            async def delete(self, *, name: str, config: Any = None) -> Any:
+                client.files_delete_calls.append(name)
+                if client._files_delete_error is not None:
+                    raise client._files_delete_error
+                return SimpleNamespace()
+
         class _Aio:
             models = _AsyncModels()
+            files = _AsyncFiles()
 
             async def aclose(self) -> None:
                 client.aclose_calls += 1

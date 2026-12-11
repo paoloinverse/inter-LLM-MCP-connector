@@ -20,7 +20,6 @@ from provider_fixtures import (
 )
 from subagent_mcp.providers import GeminiAdapter
 from subagent_mcp.providers.errors import (
-    ProviderError,
     ProviderRequestError,
     UnsupportedAttachmentError,
 )
@@ -229,10 +228,30 @@ class TestAttachments:
 
 
 class TestUploadHook:
-    async def test_upload_file_hook_is_sp03_stub(self):
-        adapter = make_gemini(FakeGeminiClient())
-        with pytest.raises(ProviderError, match="SP-03"):
-            await adapter.upload_file(filename="x.png", data=b"abc", mime_type="image/png")
+    async def test_upload_file_delegates_to_files_api(self):
+        """SP-02 exposed this hook as a stub; SP-03 implemented it (spec 5.2).
+
+        The lifecycle (poll -> infer -> cleanup) is tested in
+        tests/test_gemini_files.py; here we only assert the thin SDK wrapper.
+        """
+        client = FakeGeminiClient()
+        adapter = make_gemini(client)
+        result = await adapter.upload_file(
+            filename="x.png", data=b"abc", mime_type="image/png"
+        )
+        assert result.name == "files/1"
+        assert client.files_upload_calls[0]["data"] == b"abc"
+        assert client.files_upload_calls[0]["mime_type"] == "image/png"
+        assert client.files_upload_calls[0]["display_name"] == "x.png"
+
+    async def test_get_and_delete_file_wrap_files_api(self):
+        client = FakeGeminiClient(files_states=["PROCESSING", "ACTIVE"])
+        adapter = make_gemini(client)
+        first = await adapter.get_file(name="files/1")
+        second = await adapter.get_file(name="files/1")
+        await adapter.delete_file(name="files/1")
+        assert (first.state, second.state) == ("PROCESSING", "ACTIVE")
+        assert client.files_delete_calls == ["files/1"]
 
 
 class TestDiscoveryHealthAndErrors:

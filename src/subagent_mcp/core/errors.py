@@ -69,3 +69,84 @@ class EncryptionRequiredError(ExchangeError):
 
 class DecryptionError(ExchangeError):
     """An encrypted bundle could not be decrypted: wrong password or corruption."""
+
+
+# ---------------------------------------------------------------------------
+# SP-03: multimodal & file pass-through pipeline
+# ---------------------------------------------------------------------------
+
+
+class FilePipelineError(SubAgentMCPError):
+    """Base for attachment resolution, MIME routing and download problems (SP-03)."""
+
+
+class AttachmentReadError(FilePipelineError):
+    """A ``path`` attachment could not be read (missing, directory, permissions)."""
+
+    def __init__(self, path: str, reason: str) -> None:
+        super().__init__(f"Cannot read attachment {path!r}: {reason}")
+        self.path = path
+        self.reason = reason
+
+
+class AttachmentNotAllowedError(FilePipelineError):
+    """A ``path`` attachment resolves outside every allowed read directory.
+
+    The empty-allowlist default policy is the current working directory
+    (``FileIOPolicy.allowed_read_dirs`` documented in ``schema.state``).
+    """
+
+    def __init__(self, path: str, allowed_dirs: list[str]) -> None:
+        listing = ", ".join(repr(d) for d in allowed_dirs) if allowed_dirs else "<none>"
+        super().__init__(
+            f"Attachment path {path!r} is outside the allowed read directories ({listing}). "
+            "Configure file_io.allowed_read_dirs (GUI Tab 3 / state.json) to widen access."
+        )
+        self.path = path
+        self.allowed_dirs = list(allowed_dirs)
+
+
+class AttachmentTooLargeError(FilePipelineError):
+    """An attachment exceeds a per-file, total or inline-base64 size cap.
+
+    ``kind`` names the cap that fired (``per-file``, ``inline base64``,
+    ``total``, ``download``); ``limit`` is the cap in bytes.
+    """
+
+    def __init__(self, subject: str, limit: int, kind: str) -> None:
+        super().__init__(f"{subject} exceeds the {kind} size cap ({limit:,} bytes)")
+        self.subject = subject
+        self.limit = limit
+        self.kind = kind
+
+
+class AttachmentDecodeError(FilePipelineError):
+    """Base64 decoding, UTF-8 text decoding or plugin text extraction failed."""
+
+
+class UnsupportedMIMEError(FilePipelineError):
+    """A resolved MIME class cannot be routed to this provider's capabilities.
+
+    Covers unsupported media for the capability set (e.g. video without the
+    ``video`` flag) and generic binaries with no enabled text-extraction
+    plugin; ``reason`` carries the actionable detail.
+    """
+
+    def __init__(self, mime_type: str, filename: str, reason: str) -> None:
+        super().__init__(f"Unsupported attachment {filename!r} ({mime_type}): {reason}")
+        self.mime_type = mime_type
+        self.filename = filename
+        self.reason = reason
+
+
+class URLFetchError(FilePipelineError):
+    """A ``url`` attachment could not be downloaded (SSRF guard, caps, network)."""
+
+    def __init__(self, url: str, reason: str) -> None:
+        super().__init__(f"Cannot download attachment URL {url!r}: {reason}")
+        self.url = url
+        self.reason = reason
+
+
+class ArtifactError(SubAgentMCPError):
+    """An output artifact could not be saved (unsafe request id/filename, I/O)."""

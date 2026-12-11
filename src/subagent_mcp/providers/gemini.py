@@ -13,8 +13,10 @@ by introspection before coding):
   ``Usage.thinking_tokens``,
 * ``max_tokens`` maps to ``GenerateContentConfig.max_output_tokens``
   (``HttpOptions.timeout`` is ``Optional[int]`` - the profile timeout is ceiled),
-* Files API: ``upload_file()`` is an **interface-only hook** here; the full
-  upload -> poll-ACTIVE -> infer -> cleanup lifecycle is SP-03 (spec 5.2).
+* Files API: ``upload_file()`` / ``get_file()`` / ``delete_file()`` are thin
+  SDK wrappers; SP-03's ``providers.gemini_files.GeminiFileLifecycle``
+  orchestrates upload -> poll-ACTIVE -> infer -> cleanup on top of them
+  (spec 5.2).
 
 The SDK import is isolated inside :meth:`GeminiAdapter._build_client`.
 """
@@ -115,19 +117,34 @@ class GeminiAdapter(BaseProviderAdapter):
             capabilities=derived,
         )
 
-    # -- Files API hook (interface only; lifecycle lands in SP-03) --------------
+    # -- Files API primitives (SP-03 lifecycle consumes these) ------------------
 
     async def upload_file(self, *, filename: str, data: bytes, mime_type: str) -> Any:
-        """Upload via the Gemini Files API for large media (spec section 5.2).
+        """Upload bytes via the Gemini Files API (spec section 5.2).
 
-        Interface-only in SP-02: the full lifecycle (async ``files.upload()``,
-        polling until ``ACTIVE``, inference, ``finally`` cleanup) is implemented
-        and tested in SP-03, which owns path/URL resolution and MIME routing.
+        Returns the SDK ``File`` record (``name``/``uri``/``state``/
+        ``size_bytes``). Polling to ``ACTIVE``, inference and ``finally``
+        cleanup are orchestrated by
+        :class:`subagent_mcp.providers.gemini_files.GeminiFileLifecycle`.
         """
-        raise ProviderError(
-            "gemini: the Files API upload lifecycle lands in SP-03 (spec 5.2); "
-            f"SP-02 exposes the hook for {filename!r} ({mime_type}) only"
+        import io
+
+        from google.genai import types as gt  # local import: SDK-drift isolation
+
+        stream = io.BytesIO(data)
+        stream.name = filename  # SDK display-name fallback; harmless if ignored
+        return await self.client.aio.files.upload(
+            file=stream,
+            config=gt.UploadFileConfig(mime_type=mime_type, display_name=filename),
         )
+
+    async def get_file(self, name: str) -> Any:
+        """Fetch a remote Files API record (status polling during upload)."""
+        return await self.client.aio.files.get(name=name)
+
+    async def delete_file(self, name: str) -> Any:
+        """Delete a remote Files API record (cleanup after inference)."""
+        return await self.client.aio.files.delete(name=name)
 
     # -- request building ----------------------------------------------------
 
