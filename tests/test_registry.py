@@ -7,6 +7,7 @@ import asyncio
 import pytest
 
 from subagent_mcp.core.registry import (
+    DETAIL_TEXT_LIMIT,
     RequestEvent,
     RequestEventKind,
     RequestRegistry,
@@ -187,3 +188,42 @@ def test_active_records_lists_unsettled():
     registry.mark_running("r2")
     registry.mark_completed("r1")
     assert [r.request_id for r in registry.active_records()] == ["r2"]
+
+
+# ---------------------------------------------------------------------------
+# inspector detail (SP-07)
+# ---------------------------------------------------------------------------
+
+
+def test_update_detail_merges_fields_and_ignores_unknown():
+    registry = RequestRegistry()
+    registry.register("r1")
+
+    registry.update_detail("r1", prompt="hello", temperature=99, bogus="x")
+    registry.update_detail("r1", thinking="hmm", warnings=["w"])
+
+    detail = registry.get("r1").detail
+    assert detail is not None
+    assert detail.prompt == "hello"
+    assert detail.thinking == "hmm"
+    assert detail.warnings == ["w"]
+    assert not hasattr(detail, "bogus")
+    assert detail.truncated is False
+
+
+def test_update_detail_caps_text_and_sets_truncated():
+    registry = RequestRegistry()
+    registry.register("r1")
+    registry.update_detail("r1", prompt="x" * (DETAIL_TEXT_LIMIT + 50))
+
+    detail = registry.get("r1").detail
+    assert detail.truncated is True
+    assert detail.prompt.startswith("x" * 100)
+    assert detail.prompt.endswith("[truncated]")
+    assert len(detail.prompt) <= DETAIL_TEXT_LIMIT + 32
+    assert detail.as_dict()["truncated"] is True
+
+
+def test_update_detail_unknown_request_is_a_noop():
+    registry = RequestRegistry()
+    assert registry.update_detail("missing", prompt="x") is None

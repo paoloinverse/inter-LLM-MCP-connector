@@ -25,9 +25,31 @@ def test_no_mode_prints_help(capsys):
     assert "usage: subagent-mcp" in capsys.readouterr().out
 
 
-def test_gui_is_a_stub(capsys):
-    assert cli.main(["--gui"]) == 0
-    assert "SP-07" in capsys.readouterr().err
+def test_gui_launches_the_control_plane(monkeypatch):
+    """--gui hands off to gui.app.run_gui with the parsed connection settings."""
+    captured = {}
+
+    def fake_run_gui(**kwargs):
+        captured.update(kwargs)
+        return 0
+
+    import subagent_mcp.gui.app as gui_app
+
+    monkeypatch.setattr(gui_app, "run_gui", fake_run_gui)
+    assert cli.main(["--gui", "--admin-url", "http://127.0.0.1:9999", "--no-spawn"]) == 0
+    assert captured["admin_url"] == "http://127.0.0.1:9999"
+    assert captured["spawn"] is False
+
+
+def test_gui_without_pyside6_reports_install_hint(monkeypatch, capsys):
+    """A missing Qt install is a clean error, not a traceback."""
+    import sys
+
+    # ``None`` in sys.modules makes the import raise ImportError (what a missing
+    # PySide6 looks like to ``_run_gui``) without importing Qt in this test.
+    monkeypatch.setitem(sys.modules, "subagent_mcp.gui.app", None)
+    assert cli.main(["--gui"]) == 1
+    assert "subagent-mcp[gui]" in capsys.readouterr().err
 
 
 def test_modes_are_mutually_exclusive():

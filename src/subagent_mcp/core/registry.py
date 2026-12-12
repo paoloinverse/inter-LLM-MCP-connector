@@ -34,10 +34,14 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 from ..schema import TransportKind, Usage
 
 logger = logging.getLogger(__name__)
+
+#: Per-field cap for text kept in a :class:`QueryDetail` (inspector payloads).
+DETAIL_TEXT_LIMIT = 16 * 1024
 
 
 class RequestStatus(StrEnum):
@@ -66,6 +70,60 @@ class RequestEventKind(StrEnum):
 
 
 @dataclass
+class QueryDetail:
+    """Inspector payload for one query (SP-07 Tab 4), filled progressively.
+
+    The orchestrator records the effective (merged) request as soon as it is
+    known and the response text once the adapter returns, so the GUI can show
+    parameters even for a failed or cancelled call. Text fields are capped at
+    :data:`DETAIL_TEXT_LIMIT` characters and ``truncated`` records that a cap
+    engaged - the daemon never grows an unbounded transcript per query.
+    """
+
+    parameters: dict[str, Any] = field(default_factory=dict)
+    include_thinking: bool | None = None
+    prompt: str | None = None
+    system_prompt: str | None = None
+    attachments: list[dict[str, Any]] = field(default_factory=list)
+    thinking: str | None = None
+    final_text: str | None = None
+    warnings: list[str] = field(default_factory=list)
+    saved_files: list[dict[str, Any]] = field(default_factory=list)
+    truncated: bool = False
+
+    def as_dict(self) -> dict[str, Any]:
+        """JSON-safe view for the admin API's query-detail payload."""
+        return {
+            "parameters": dict(self.parameters),
+            "include_thinking": self.include_thinking,
+            "prompt": self.prompt,
+            "system_prompt": self.system_prompt,
+            "attachments": list(self.attachments),
+            "thinking": self.thinking,
+            "final_text": self.final_text,
+            "warnings": list(self.warnings),
+            "saved_files": list(self.saved_files),
+            "truncated": self.truncated,
+        }
+
+
+#: ``QueryDetail`` fields that hold free text (capped on write).
+_DETAIL_TEXT_FIELDS = frozenset({"prompt", "system_prompt", "thinking", "final_text"})
+#: Every writable ``QueryDetail`` field (``truncated`` is derived, not written).
+_DETAIL_FIELDS = frozenset(QueryDetail.__dataclass_fields__) - {"truncated"}
+
+
+def _cap_text(value: Any) -> tuple[str | None, bool]:
+    """Coerce *value* to ``str | None``, capped at :data:`DETAIL_TEXT_LIMIT`."""
+    if value is None:
+        return None, False
+    text = value if isinstance(value, str) else str(value)
+    if len(text) <= DETAIL_TEXT_LIMIT:
+        return text, False
+    return text[:DETAIL_TEXT_LIMIT] + "\n\u2026[truncated]", True
+
+
+@dataclass
 class RequestRecord:
     """One tracked query. Mutated in place by the registry."""
 
@@ -80,6 +138,7 @@ class RequestRecord:
     latency_ms: float | None = None
     model_used: str | None = None
     error: str | None = None
+    detail: QueryDetail | None = None
 
 
 @dataclass(frozen=True)
@@ -168,6 +227,28 @@ class RequestRegistry:
         record = self._records.get(request_id)
         if record is not None:
             record.profile_id = profile_id
+
+    def update_detail(self, request_id: str, **fields: Any) -> QueryDetail | None:
+        """Merge inspector fields into the record's :class:`QueryDetail`.
+
+        Unknown field names are ignored (the detail schema is daemon-owned),
+        text fields are capped and ``truncated`` is sticky once a cap engaged.
+        """
+        record = self._records.get(request_id)
+        if record is None:
+            return None
+        detail = record.detail or QueryDetail()
+        for name, value in fields.items():
+            if name not in _DETAIL_FIELDS:
+                continue
+            if name in _DETAIL_TEXT_FIELDS:
+                text, capped = _cap_text(value)
+                setattr(detail, name, text)
+                detail.truncated = detail.truncated or capped
+            else:
+                setattr(detail, name, value)
+        record.detail = detail
+        return detail
 
     def mark_running(self, request_id: str) -> None:
         record = self._records.get(request_id)

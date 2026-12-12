@@ -8,6 +8,49 @@ a touch of every dependent sub-plan.
 ## [Unreleased]
 
 ### Added
+- SP-07: PySide6 control plane (spec §8, §9 Phase 4; plans/SP-07) — kernel schema
+  untouched, contract stays v1:
+  * `gui.client.AdminClient` — Qt-free, synchronous Admin API client used by the
+    GUI worker thread and the tests (status/interfaces, profile CRUD + keys +
+    activate + models + import/export, state/File-I/O, listener control, queries
+    and cancel). Server errors surface as `AdminError` with status, stable code
+    and validation details; unreachable daemons are distinguishable.
+  * `gui.sse` — incremental SSE parser plus `SSEClient`, a reconnecting
+    subscriber with exponential backoff, jitter, `Last-Event-ID` resume and
+    explicit status transitions (`connecting/open/retrying/closed`).
+  * `gui.workers` — one `ApiWorker` QThread with a FIFO job queue behind
+    `ApiService.call(fn, on_ok, on_err)` (callbacks run on the GUI thread) and
+    an `SSEWorker` QThread; the Qt loop never performs socket I/O.
+  * `gui.daemon` — `probe_admin`, `DaemonSupervisor`: adopt a running daemon or
+    spawn `subagent-mcp --daemon` as a child (log to the user log dir), wait for
+    `/health`, and stop only a daemon the GUI started.
+  * `gui.widgets` — four tabs: **Server & Transports** (NIC discovery, port,
+    token + regenerate, start/stop/restart, live status, Claude Desktop/Cursor
+    STDIO snippets for proxy/standalone), **Profiles & Providers** (sidebar with
+    active badge and Add/Duplicate/Delete/Import/Export, provider/base URL,
+    masked keyring key, Test & Fetch Models, searchable model box),
+    **Parameters & Policy** (system prompt, thinking policy + override,
+    sampling/reasoning controls with `CapabilityFlags`-derived tooltips,
+    daemon-wide File-I/O policy) and **Live Activity** (query table with live
+    elapsed time and per-row cancel, split inspector with effective parameters,
+    thinking trace, final response, saved files and warnings).
+  * `gui.app` — QApplication bootstrap, single-instance guard (`QLockFile`, PID
+    checked), `subagent-mcp --gui [--admin-url --admin-token --no-spawn --no-tray
+    --allow-multiple]` and the `subagent-mcp-gui` script entry point. PySide6 is
+    imported lazily and declared as the `[gui]` extra.
+  * System tray: close-to-tray with a notification, show/start/stop/quit menu;
+    tray-quit shuts the workers down and stops an owned daemon.
+  * Daemon-side inspector data (additive): `RequestRecord.detail` / `QueryDetail`
+    records the effective parameters, prompt/system prompt, attachments summary,
+    thinking + final text (16 KiB cap per field, `truncated` flag), warnings and
+    saved files. Exposed only by `GET /queries/{id}` (`include_detail=True`);
+    list/SSE payloads gain a cheap `has_detail` flag and stay small.
+  * Tests: AdminClient against a real threaded admin server (CRUD, keys, listener
+    control, queries + cancel, import/export, error mapping), SSE parser +
+    reconnection/resume/stop, snippet generation, pytest-qt smoke tests for every
+    tab and the inspector, a real daemon spawn/stop test and a 300-event SSE burst
+    proving the UI event loop keeps ticking. Manual checklist:
+    `docs/gui-manual-test.md`.
 - SP-06: Admin Control API and live telemetry (spec §8 intro, §9 Phase 3;
   plans/SP-06) — kernel schema untouched, contract stays v1:
   * `core.events` — in-process `EventBus` with monotonically numbered events

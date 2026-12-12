@@ -186,6 +186,12 @@ class QueryOrchestrator:
         self._registry.register(
             request_id, profile_id=request.profile, transport=transport
         )
+        # The prompt is known before anything can fail: record it immediately so
+        # the GUI inspector has context even for a query that never reached an
+        # adapter (missing profile, missing key, unsupported provider...).
+        self._registry.update_detail(
+            request_id, prompt=request.prompt, include_thinking=request.include_thinking
+        )
         started = time.perf_counter()
         try:
             response = await self._execute(request, request_id, started)
@@ -246,12 +252,21 @@ class QueryOrchestrator:
         profile = await self._resolve_profile(request.profile)
         self._registry.set_profile(request_id, profile.id)
 
-        adapter = await self._get_adapter(profile)
-        caps = adapter.capabilities
-
         params, include_thinking, system_prompt = self._merge_policy(
             profile, request, warnings
         )
+        # Inspector snapshot, part 1 (SP-07 Tab 4): the effective request is
+        # recorded before the adapter is built, so a missing key or an
+        # unreachable provider still shows parameters in the GUI.
+        self._registry.update_detail(
+            request_id,
+            parameters=params.model_dump(mode="json", exclude_none=True),
+            include_thinking=include_thinking,
+            system_prompt=system_prompt,
+        )
+
+        adapter = await self._get_adapter(profile)
+        caps = adapter.capabilities
 
         attachments: list[Attachment] = []
         prompt = request.prompt
@@ -259,6 +274,21 @@ class QueryOrchestrator:
             batch = await self._route_attachments(request.attachments, caps)
             attachments = batch.attachments
             prompt = _splice_text(prompt, batch.text_blocks)
+
+        # Inspector snapshot, part 2: the routed prompt and attachment summary
+        # (routing can rewrite both, e.g. URL -> base64 or text spliced in).
+        self._registry.update_detail(
+            request_id,
+            prompt=prompt,
+            attachments=[
+                {
+                    "filename": item.filename,
+                    "mime_type": item.mime_type,
+                    "source_type": str(item.source_type),
+                }
+                for item in attachments
+            ],
+        )
 
         normalized = NormalizedRequest(
             request_id=request_id,
@@ -287,6 +317,14 @@ class QueryOrchestrator:
             latency_ms=latency_ms,
             warnings=_dedupe([*provider_response.warnings, *warnings]),
             saved_files=saved_files,
+        )
+        # Response half of the inspector snapshot (thinking/final text/warnings).
+        self._registry.update_detail(
+            request_id,
+            thinking=_join_blocks(content, "thinking"),
+            final_text=_join_blocks(content, "text"),
+            warnings=list(metadata.warnings),
+            saved_files=[item.model_dump(mode="json") for item in metadata.saved_files],
         )
         return QuerySubagentResponse(content=content, metadata=metadata)
 
@@ -399,6 +437,13 @@ class QueryOrchestrator:
             semaphore = asyncio.Semaphore(max(1, profile.connection.max_concurrency))
             self._semaphores[profile.id] = semaphore
         return semaphore
+
+
+def _join_blocks(blocks: list[ContentBlock], kind: str) -> str | None:
+    """Concatenate text of one block kind (``thinking`` / ``text``); ``None`` if none."""
+    parts = [block.text for block in blocks if block.type == kind]
+    joined = "\n\n".join(part for part in parts if part)
+    return joined or None
 
 
 def _splice_text(prompt: str, text_blocks: list[TextBlock]) -> str:

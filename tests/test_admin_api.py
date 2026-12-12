@@ -488,6 +488,14 @@ async def test_completed_query_appears_in_listing(tmp_path):
         row = (await env.client.get(f"/queries/{request_id}")).json()["query"]
         assert row["status"] == "completed"
         assert row["latency_ms"] is not None
+        assert row["has_detail"] is True
+        # SP-07 inspector snapshot: the detail endpoint carries the transcript,
+        # the listing does not (payloads stay small).
+        assert row["detail"]["final_text"] == "mock answer"
+        assert row["detail"]["prompt"] == "done"
+        listed = (await env.client.get("/queries")).json()["queries"][0]
+        assert "detail" not in listed
+        assert listed["has_detail"] is True
         assert row["usage"] == {
             "input_tokens": 0,
             "output_tokens": 0,

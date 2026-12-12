@@ -18,6 +18,7 @@ from subagent_mcp.core.orchestrator import QueryOrchestrator
 from subagent_mcp.core.registry import RequestRegistry, RequestStatus
 from subagent_mcp.core.store import ProfileStore
 from subagent_mcp.providers.base import BaseProviderAdapter
+from subagent_mcp.providers.errors import MissingAPIKeyError
 from subagent_mcp.schema import (
     Attachment,
     CapabilityFlags,
@@ -28,6 +29,7 @@ from subagent_mcp.schema import (
     QuerySubagentRequest,
     SourceType,
     TextBlock,
+    ThinkingBlock,
     Usage,
 )
 
@@ -538,3 +540,55 @@ async def test_default_sink_comes_from_store_policy(tmp_path):
     saved = resp.metadata.saved_files[0]
     assert saved.path.startswith(str(tmp_path / "outs"))
     assert Path(saved.path).read_bytes() == b"hi"
+
+
+# ---------------------------------------------------------------------------
+# inspector detail (SP-07)
+# ---------------------------------------------------------------------------
+
+
+async def test_completed_query_records_inspector_detail(env):
+    store, sink, adapter, orch = env
+    add_profile(store, "detail", active=True, temperature=0.25, max_tokens=99)
+    adapter.response = NormalizedResponse(
+        content=[
+            ThinkingBlock(text="because"),
+            TextBlock(text="the answer"),
+            MediaBlock(mime_type="image/png", data=b64.b64encode(PNG_BYTES).decode()),
+        ],
+        usage=Usage(input_tokens=3, output_tokens=4, thinking_tokens=5),
+        warnings=["top_k dropped"],
+    )
+    response = await orch.query(
+        QuerySubagentRequest(prompt="inspect", profile="detail", include_thinking=True)
+    )
+    record = orch.registry.get(response.metadata.request_id)
+    detail = record.detail
+    assert detail is not None
+    assert detail.prompt == "inspect"
+    assert detail.include_thinking is True
+    assert detail.parameters["temperature"] == 0.25
+    assert detail.parameters["max_tokens"] == 99
+    assert detail.thinking == "because"
+    assert detail.final_text == "the answer"
+    assert detail.warnings == ["top_k dropped"]
+    assert detail.saved_files and detail.saved_files[0]["filename"].endswith(".png")
+    assert detail.truncated is False
+
+
+async def test_failed_query_still_records_prompt_and_parameters(env):
+    store, sink, adapter, orch = env
+    add_profile(store, "detail", active=True, temperature=0.5)
+
+    def exploding_factory(profile):
+        raise MissingAPIKeyError("no key")
+
+    orch._adapter_factory = exploding_factory
+    with pytest.raises(MissingAPIKeyError):
+        await orch.query(QuerySubagentRequest(prompt="still useful"))
+
+    record = orch.registry.records()[-1]
+    assert record.status is RequestStatus.FAILED
+    assert record.detail.prompt == "still useful"
+    assert record.detail.parameters["temperature"] == 0.5
+    assert record.detail.final_text is None

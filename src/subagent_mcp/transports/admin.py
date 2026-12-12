@@ -413,10 +413,15 @@ def _redacted_status(status: ListenerStatus) -> ListenerStatus:
     return status.model_copy(update={"auth_token": None})
 
 
-def record_payload(record: RequestRecord) -> dict[str, Any]:
-    """JSON-safe view of a registry record (the GUI's activity-table row)."""
+def record_payload(record: RequestRecord, *, include_detail: bool = False) -> dict[str, Any]:
+    """JSON-safe view of a registry record (the GUI's activity-table row).
+
+    ``detail`` (the SP-07 inspector snapshot) is only included when asked for:
+    list/SSE payloads stay small, the GUI fetches ``GET /queries/{id}`` when it
+    needs the transcript. ``has_detail`` tells it whether that is worthwhile.
+    """
     ended = record.ended_at if record.ended_at is not None else time.time()
-    return {
+    payload = {
         "request_id": record.request_id,
         "profile_id": record.profile_id,
         "transport": str(record.transport) if record.transport is not None else None,
@@ -428,7 +433,11 @@ def record_payload(record: RequestRecord) -> dict[str, Any]:
         "model_used": record.model_used,
         "usage": record.usage.model_dump() if record.usage is not None else None,
         "error": record.error,
+        "has_detail": record.detail is not None,
     }
+    if include_detail:
+        payload["detail"] = record.detail.as_dict() if record.detail is not None else None
+    return payload
 
 
 def _as_bool(value: str | None, *, default: bool = False) -> bool:
@@ -1004,7 +1013,7 @@ class AdminAPI:
         record = self.runtime.registry.get(request.path_params["request_id"])
         if record is None:
             raise HTTPException(404, "No such request id in this daemon.")
-        return JSONResponse({"query": record_payload(record)})
+        return JSONResponse({"query": record_payload(record, include_detail=True)})
 
     async def cancel_query(self, request: Request) -> JSONResponse:
         request_id = request.path_params["request_id"]

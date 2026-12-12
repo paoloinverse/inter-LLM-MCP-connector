@@ -6,7 +6,8 @@ Modes
 * ``subagent-mcp --stdio``   - STDIO shim for Claude Desktop/Cursor/Cline
   (spec 6.3): ``--mode auto`` proxies to a running daemon when one answers,
   otherwise runs standalone from the on-disk profiles.
-* ``subagent-mcp --gui``     - stub until SP-07.
+* ``subagent-mcp --gui``     - the PySide6 control plane (SP-07); connects to the
+  Admin API (spawning a daemon when none answers).
 * ``subagent-mcp config …``  - the SP-01 profile/key/export/import helpers
   plus bearer-token generation.
 
@@ -92,7 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--daemon", action="store_true", help="Run the core + HTTP listener.")
     modes.add_argument("--stdio", action="store_true", help="Run the STDIO MCP shim.")
-    modes.add_argument("--gui", action="store_true", help="Launch the GUI (SP-07; stub).")
+    modes.add_argument("--gui", action="store_true", help="Launch the PySide6 control plane.")
 
     http = parser.add_argument_group("HTTP listener (--daemon)")
     http.add_argument("--host", default=None, help=f"Bind address (default {DEFAULT_HTTP_HOST}).")
@@ -153,6 +154,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not start the localhost Admin API (MCP listener only).",
     )
 
+    gui = parser.add_argument_group("Control plane (--gui)")
+    gui.add_argument(
+        "--admin-url",
+        default="http://127.0.0.1:8766",
+        help="Admin API URL the GUI connects to (default http://127.0.0.1:8766).",
+    )
+    gui.add_argument(
+        "--no-spawn",
+        action="store_true",
+        help="Never start a daemon for the GUI; require one that is already running.",
+    )
+    gui.add_argument("--no-tray", action="store_true", help="Disable the system tray icon.")
+    gui.add_argument(
+        "--allow-multiple",
+        action="store_true",
+        help="Skip the GUI's single-instance guard.",
+    )
+
     stdio = parser.add_argument_group("STDIO shim (--stdio)")
     stdio.add_argument("--profile", default=None, help="Pin every query to this profile id.")
     stdio.add_argument(
@@ -169,7 +188,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     _add_config_commands(parser)
     return parser
-
 
 def _add_config_commands(parser: argparse.ArgumentParser) -> None:
     config = parser.add_subparsers(dest="command", metavar="COMMAND")
@@ -256,7 +274,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.stdio:
             return asyncio.run(_run_stdio(args))
         if args.gui:
-            return _run_gui()
+            return _run_gui(args)
         parser.print_help()
         return 2
     except SubAgentMCPError as exc:
@@ -430,13 +448,26 @@ def _build_stdio_runtime(args: argparse.Namespace) -> ServerRuntime:
 # ---------------------------------------------------------------------------
 
 
-def _run_gui() -> int:
-    print(
-        "The PySide6 control plane is delivered in SP-07. For now run "
-        "`subagent-mcp --daemon` and point your MCP client at the HTTP endpoint.",
-        file=sys.stderr,
+def _run_gui(args: argparse.Namespace) -> int:
+    """Launch the PySide6 control plane (SP-07); imports Qt lazily."""
+    try:
+        from ..gui.app import run_gui
+    except ImportError as exc:
+        print(
+            "error: the GUI needs PySide6 - install it with "
+            "`pip install 'subagent-mcp[gui]'` "
+            f"({exc})",
+            file=sys.stderr,
+        )
+        return 1
+    token = args.admin_token or os.environ.get("SUBAGENT_MCP_ADMIN_TOKEN")
+    return run_gui(
+        admin_url=args.admin_url,
+        token=token,
+        spawn=not args.no_spawn,
+        tray=not args.no_tray,
+        single_instance=not args.allow_multiple,
     )
-    return 0
 
 
 # ---------------------------------------------------------------------------

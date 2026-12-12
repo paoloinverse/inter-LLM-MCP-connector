@@ -8,10 +8,11 @@ Distribution/package name: `subagent-mcp` (src layout, `src/subagent_mcp`).
 
 ## Status
 
-Phases 1–2 complete (SP-00…SP-04); **SP-05** (Streamable HTTP + STDIO transports,
-binding security and the unified CLI) complete. SP-06 (admin API/telemetry), SP-07 (GUI)
-and SP-08 (integration/docs) remain. See `plans/` for the sub-plan breakdown and
-`tracking.md` for the append-only status log.
+Phases 1–3 complete (SP-00…SP-06): kernel contracts, providers, multimodal pipeline,
+orchestrator/MCP server, HTTP + STDIO transports, the unified CLI and the localhost
+Admin API with SSE telemetry. **SP-07** (the PySide6 control plane) is complete as well;
+SP-08 (integration, packaging and docs) remains. See `plans/` for the sub-plan breakdown
+and `tracking.md` for the append-only status log.
 
 ## Layout
 
@@ -90,6 +91,29 @@ curl -sN http://127.0.0.1:8766/events            # query_*, profile_changed, ...
 SSE events carry an `id:` (usable as `Last-Event-ID` to replay from the bus
 history), an `event:` name and a JSON `data:` payload; slow consumers get a
 bounded queue and are told how many events were dropped.
+
+## Control plane (GUI)
+
+```bash
+pip install -e ".[gui]"        # adds PySide6
+subagent-mcp --gui             # adopts a running daemon, or starts one
+subagent-mcp-gui               # same, via the GUI script entry point
+```
+
+The GUI is a pure client of the Admin API and its SSE stream — it never imports
+the daemon's objects, so the Qt event loop never performs LLM I/O and the daemon
+survives GUI restarts. Four tabs: **Server & Transports** (interface, port,
+token + regenerate, start/stop/restart, STDIO snippet for Claude Desktop/Cursor),
+**Profiles & Providers** (sidebar, keyring-backed API keys, Test & Fetch Models),
+**Parameters & Policy** (system prompt, thinking policy, provider-aware sampling
+tooltips, File-I/O), and **Live Activity** (query table + split inspector with
+effective parameters, thinking trace, final response, saved files and warnings).
+
+`--admin-url`, `--admin-token` (or `$SUBAGENT_MCP_ADMIN_TOKEN`), `--no-spawn`
+(require an already-running daemon) and `--no-tray` are available. Closing the
+window minimizes to the system tray; quitting from the tray stops a daemon the GUI
+started and leaves an adopted one running. Manual acceptance steps:
+`docs/gui-manual-test.md`.
 
 ## License
 
