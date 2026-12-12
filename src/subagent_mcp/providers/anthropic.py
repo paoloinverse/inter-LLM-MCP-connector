@@ -185,11 +185,21 @@ class AnthropicAdapter(BaseProviderAdapter):
         if request.system_prompt:
             kwargs["system"] = request.system_prompt
 
+        thinking_budget = params.get("thinking_budget")
+        thinking_enabled = request.include_thinking or thinking_budget is not None
+
         max_tokens = params.get("max_tokens")
         if max_tokens is None:
-            max_tokens = DEFAULT_MAX_TOKENS
+            # The messages API requires max_tokens, and thinking requires
+            # budget_tokens < max_tokens (SP-08: the plain 4096 default would
+            # equal the default budget and be rejected upstream).
+            max_tokens = (
+                DEFAULT_MAX_TOKENS + DEFAULT_THINKING_BUDGET
+                if thinking_enabled
+                else DEFAULT_MAX_TOKENS
+            )
             warnings.append(
-                f"max_tokens defaulted to {DEFAULT_MAX_TOKENS} for anthropic "
+                f"max_tokens defaulted to {max_tokens} for anthropic "
                 "(required by the messages API)"
             )
         kwargs["max_tokens"] = max_tokens
@@ -197,14 +207,26 @@ class AnthropicAdapter(BaseProviderAdapter):
         if "stop" in params:
             kwargs["stop_sequences"] = params["stop"]
 
-        thinking_budget = params.get("thinking_budget")
-        if request.include_thinking or thinking_budget is not None:
+        if thinking_enabled:
             if thinking_budget is None:
                 thinking_budget = DEFAULT_THINKING_BUDGET
                 warnings.append(
                     f"thinking_budget defaulted to {DEFAULT_THINKING_BUDGET} for anthropic "
                     "thinking (budget_tokens is required when thinking is enabled)"
                 )
+            if max_tokens <= 1024:
+                raise ProviderError(
+                    "anthropic: thinking requires max_tokens above 1024 "
+                    f"(got max_tokens={max_tokens}); raise max_tokens or disable "
+                    "include_thinking."
+                )
+            if thinking_budget >= max_tokens:
+                adjusted = max(1024, max_tokens - 1024)
+                warnings.append(
+                    f"thinking_budget {thinking_budget} reduced to {adjusted} for anthropic "
+                    f"(budget_tokens must stay below max_tokens={max_tokens})"
+                )
+                thinking_budget = adjusted
             kwargs["thinking"] = {"type": "enabled", "budget_tokens": thinking_budget}
 
         if "reasoning_effort" in params:

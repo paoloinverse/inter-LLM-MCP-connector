@@ -35,6 +35,7 @@ from ..core.cli import (
     cmd_export,
     cmd_import,
     cmd_key_set,
+    cmd_profiles_create,
     cmd_profiles_delete,
     cmd_profiles_list,
     cmd_profiles_show,
@@ -42,7 +43,7 @@ from ..core.cli import (
 from ..core.errors import SecretStoreError, StdioTransportError, SubAgentMCPError
 from ..core.secrets import MemorySecretStore, SecretStore, create_secret_store
 from ..core.store import ProfileStore
-from ..schema import TransportKind
+from ..schema import Provider, TransportKind
 from .admin import DEFAULT_ADMIN_PORT, AdminAPI, AdminServer, AdminSettings, AdminStatus
 from .http import (
     DEFAULT_HTTP_HOST,
@@ -78,6 +79,8 @@ def build_parser() -> argparse.ArgumentParser:
             "  subagent-mcp --daemon --host 0.0.0.0 --token <token>\n"
             "  subagent-mcp --stdio --profile deepseek-r1-prod\n"
             "  subagent-mcp --stdio --mode proxy --url http://127.0.0.1:8765/mcp\n"
+            "  subagent-mcp config profiles create 'My profile' --provider openai "
+            "--model gpt-4o-mini\n"
             "  subagent-mcp config profiles list\n"
             "  subagent-mcp config token generate\n"
         ),
@@ -198,6 +201,27 @@ def _add_config_commands(parser: argparse.ArgumentParser) -> None:
     profiles_sub = profiles.add_subparsers(dest="profiles_command", required=True)
 
     profiles_sub.add_parser("list", help="List profiles and mark the active one.")
+
+    create = profiles_sub.add_parser(
+        "create", help="Create a profile from flags (headless counterpart of GUI Tab 2)."
+    )
+    create.add_argument("name", help="Human-readable profile name.")
+    create.add_argument(
+        "--id", dest="profile_id", default=None, help="Profile id (default: slug of the name)."
+    )
+    create.add_argument(
+        "--provider",
+        required=True,
+        choices=[item.value for item in Provider],
+        help="Provider family.",
+    )
+    create.add_argument("--model", required=True, help="Model id, e.g. gpt-4o-mini.")
+    create.add_argument(
+        "--base-url", default=None, help="Override the provider's default base URL."
+    )
+    create.add_argument(
+        "--activate", action="store_true", help="Make it the active profile."
+    )
 
     show = profiles_sub.add_parser("show", help="Print one profile as JSON (no secrets).")
     show.add_argument("profile_id")
@@ -507,6 +531,19 @@ def _run_profiles(args: argparse.Namespace, store: ProfileStore) -> int:
 
     if command == "list":
         print(cmd_profiles_list(store))
+        return 0
+    if command == "create":
+        print(
+            cmd_profiles_create(
+                store,
+                name=args.name,
+                provider=args.provider,
+                model=args.model,
+                profile_id=args.profile_id,
+                base_url=args.base_url,
+                activate=args.activate,
+            )
+        )
         return 0
     if command == "show":
         print(cmd_profiles_show(store, args.profile_id))

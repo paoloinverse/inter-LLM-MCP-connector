@@ -98,12 +98,17 @@ so the test profiles do not touch your real ones.
 - [ ] Kill the daemon while the GUI is open, then quit the GUI: it exits without
       hanging or a traceback.
 
-## Known limitations (tracked for SP-08)
+## Known behaviour (SP-08 final)
 
-* Listener settings are not persisted by the daemon (SP-06 decision): after a daemon
-  restart, press **Start** again; the GUI keeps the token field populated.
-* Cancelling a query makes the MCP SDK's streamable-HTTP writer log an `IndexError`
-  on the client side; the daemon and registry settle correctly. Revisit with a real
-  client in SP-08.
+* Listener settings are not persisted by the daemon (deliberate: CLI flags own the
+  startup bind and the token must not land in plaintext `state.json`). After a
+  daemon restart, press **Start** again; the GUI keeps the token field populated.
+  See `docs/troubleshooting.md#listener-settings-after-a-daemon-restart`.
+* Cancelling a query is cooperative: the row turns *cancelled* and the MCP client
+  receives a normal `is_error=True` tool result ("Query … was cancelled from the
+  control plane"). The old SDK `IndexError`/500 on this path is fixed (SP-08); a
+  client that abandons a request on its own still follows the MCP cancellation
+  contract and receives no response.
 * The GUI needs PySide6 (`pip install 'subagent-mcp[gui]'`); without it `--gui`
-  prints the install hint and exits 1.
+  prints the install hint and exits 1. `pip install -e ".[dev]"` does not include
+  PySide6 - use `.[dev,gui]` for the GUI tests.

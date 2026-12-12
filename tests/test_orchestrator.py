@@ -13,7 +13,11 @@ import pytest
 
 from provider_fixtures import make_profile
 from subagent_mcp.core.artifacts import ArtifactSink
-from subagent_mcp.core.errors import NoActiveProfileError, ProfileNotFoundError
+from subagent_mcp.core.errors import (
+    NoActiveProfileError,
+    ProfileNotFoundError,
+    QueryCancelledError,
+)
 from subagent_mcp.core.orchestrator import QueryOrchestrator
 from subagent_mcp.core.registry import RequestRegistry, RequestStatus
 from subagent_mcp.core.store import ProfileStore
@@ -452,16 +456,24 @@ async def test_task_cancellation_aborts_upstream_and_settles_registry(env):
 
 
 async def test_registry_cancel_signals_the_task(env):
+    """Operator cancel cancels the work task, not the handler (SP-08).
+
+    The handler survives so the MCP layer can answer with an is_error result;
+    the caller therefore sees ``QueryCancelledError`` instead of
+    ``CancelledError``. The adapter still aborts and the registry settles.
+    """
     store, sink, adapter, orch = env
     adapter.gate = asyncio.Event()
     task = asyncio.create_task(orch.query(QuerySubagentRequest(prompt="p")))
     await asyncio.wait_for(adapter.started.wait(), timeout=5)
     rid = orch.registry.records()[0].request_id
     assert orch.registry.cancel(rid) is True
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(QueryCancelledError, match="cancelled from the control plane"):
         await task
     assert adapter.aborted is True
-    assert orch.registry.get(rid).status is RequestStatus.CANCELLED
+    record = orch.registry.get(rid)
+    assert record.status is RequestStatus.CANCELLED
+    assert record.task is not None and record.task.done()
 
 
 async def test_event_hooks_started_completed(env):

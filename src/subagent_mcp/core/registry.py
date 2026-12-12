@@ -11,7 +11,10 @@ so transports (SP-04/SP-05) and the admin API (SP-06) share one view:
   acquired, and settles it as ``completed`` / ``failed`` / ``cancelled``;
 * ``RequestRegistry.cancel(request_id)`` looks up the tracked task and calls
   ``task.cancel()`` - the ``CancelledError`` then propagates through the
-  orchestrator into the adapter and aborts the upstream call;
+  orchestrator into the adapter and aborts the upstream call. Since SP-08 the
+  tracked task is the orchestrator's *work* task, not the MCP request handler,
+  so an operator cancel leaves the handler alive to answer with an is_error
+  tool result;
 * event hooks (``subscribe``) emit ``started`` / ``completed`` / ``failed`` /
   ``cancelled`` so SP-06's SSE telemetry can observe the stream without the
   orchestrator knowing anything about it.
@@ -296,11 +299,13 @@ class RequestRegistry:
     # -- cancellation ----------------------------------------------------------------
 
     def cancel(self, request_id: str) -> bool:
-        """Cancel the tracked task of an unsettled request; ``True`` if signalled.
+        """Cancel the tracked work task of an unsettled request; ``True`` if signalled.
 
-        The ``CancelledError`` raised inside the task propagates through the
-        orchestrator into the adapter, aborting the upstream HTTP request
-        (spec 6.1). Already-settled or untracked ids return ``False``.
+        The ``CancelledError`` raised inside the work task propagates through
+        the orchestrator into the adapter, aborting the upstream HTTP request
+        (spec 6.1); the orchestrator then settles the record as ``cancelled``
+        and answers the MCP caller with an is_error result (SP-08).
+        Already-settled or untracked ids return ``False``.
         """
         record = self._records.get(request_id)
         if record is None or record.status in SETTLED_STATUSES:

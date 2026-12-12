@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 
+from subagent_mcp.core.errors import QueryCancelledError
 from subagent_mcp.core.events import (
     DropPolicy,
     EventBus,
@@ -200,7 +201,7 @@ async def test_registry_bridge_publishes_cancellation(tmp_path):
     await adapter.started.wait()
     [record] = registry.active_records()
     assert registry.cancel(record.request_id)
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(QueryCancelledError):
         await task
     await _wait_status(registry, record.request_id, {RequestStatus.CANCELLED})
 

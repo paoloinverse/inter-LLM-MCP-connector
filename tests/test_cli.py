@@ -72,6 +72,77 @@ def test_config_profiles_list_marks_active(tmp_path, capsys):
     assert "*" in output
 
 
+def test_config_profiles_create_derives_id_and_activates(tmp_path, capsys):
+    assert cli.main(
+        [
+            "--config-dir",
+            str(tmp_path),
+            "config",
+            "profiles",
+            "create",
+            "My Local GPT",
+            "--provider",
+            "openai_compat",
+            "--model",
+            "local-model",
+            "--base-url",
+            "http://127.0.0.1:9/v1",
+        ]
+    ) == 0
+    assert "my-local-gpt" in capsys.readouterr().out
+
+    store = ProfileStore(tmp_path)
+    profile = store.get_profile("my-local-gpt")
+    assert profile.name == "My Local GPT"
+    assert profile.connection.base_url == "http://127.0.0.1:9/v1"
+    assert profile.connection.model == "local-model"
+    # First profile in an empty store becomes active automatically.
+    assert store.get_state().active_profile_id == "my-local-gpt"
+
+
+def test_config_profiles_create_explicit_id_and_duplicate(tmp_path, capsys):
+    args = [
+        "--config-dir",
+        str(tmp_path),
+        "config",
+        "profiles",
+        "create",
+        "Work",
+        "--id",
+        "work",
+        "--provider",
+        "anthropic",
+        "--model",
+        "claude-haiku-4-5",
+    ]
+    assert cli.main(args) == 0
+    assert cli.main(args) == 1
+    assert "already exists" in capsys.readouterr().err
+    # The default base URL for the provider was filled in.
+    assert ProfileStore(tmp_path).get_profile("work").connection.base_url == (
+        "https://api.anthropic.com"
+    )
+
+
+def test_config_profiles_create_rejects_unknown_provider(tmp_path):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(
+            [
+                "--config-dir",
+                str(tmp_path),
+                "config",
+                "profiles",
+                "create",
+                "X",
+                "--provider",
+                "nope",
+                "--model",
+                "m",
+            ]
+        )
+    assert exc.value.code == 2
+
+
 def test_config_profiles_show_is_json(tmp_path, capsys):
     _setup_config(tmp_path)
     assert cli.main(

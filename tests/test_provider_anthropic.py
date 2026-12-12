@@ -19,6 +19,7 @@ from provider_fixtures import (
 from subagent_mcp.providers import AnthropicAdapter
 from subagent_mcp.providers.anthropic import DEFAULT_MAX_TOKENS, DEFAULT_THINKING_BUDGET
 from subagent_mcp.providers.errors import (
+    ProviderError,
     ProviderRequestError,
     UnsupportedAttachmentError,
 )
@@ -102,6 +103,46 @@ class TestCreateKwargs:
             "budget_tokens": DEFAULT_THINKING_BUDGET,
         }
         assert f"thinking_budget defaulted to {DEFAULT_THINKING_BUDGET}" in response.warnings[0]
+
+    async def test_thinking_without_any_limits_uses_budget_safe_max_tokens(self):
+        """SP-08: the default max_tokens must stay above the default budget."""
+        client = FakeAnthropicClient(message_result=anthropic_message_fixture())
+        adapter = make_anthropic(client)
+        response = await adapter.complete(make_request(include_thinking=True))
+        kwargs = client.messages.create.calls[0]
+        expected_max = DEFAULT_MAX_TOKENS + DEFAULT_THINKING_BUDGET
+        assert kwargs["max_tokens"] == expected_max
+        assert kwargs["thinking"] == {
+            "type": "enabled",
+            "budget_tokens": DEFAULT_THINKING_BUDGET,
+        }
+        assert expected_max > DEFAULT_THINKING_BUDGET
+        assert f"max_tokens defaulted to {expected_max}" in response.warnings[0]
+
+    async def test_explicit_budget_at_or_above_max_tokens_is_reduced(self):
+        client = FakeAnthropicClient(message_result=anthropic_message_fixture())
+        adapter = make_anthropic(client)
+        response = await adapter.complete(
+            make_request(
+                include_thinking=True,
+                parameters={"thinking_budget": 4096, "max_tokens": 2048},
+            )
+        )
+        kwargs = client.messages.create.calls[0]
+        assert kwargs["thinking"] == {"type": "enabled", "budget_tokens": 1024}
+        assert any(
+            "thinking_budget 4096 reduced to 1024" in warning
+            for warning in response.warnings
+        )
+
+    async def test_thinking_with_too_small_max_tokens_is_a_clean_error(self):
+        client = FakeAnthropicClient(message_result=anthropic_message_fixture())
+        adapter = make_anthropic(client)
+        with pytest.raises(ProviderError, match="requires max_tokens above 1024"):
+            await adapter.complete(
+                make_request(include_thinking=True, parameters={"max_tokens": 1024})
+            )
+        assert client.messages.create.calls == []
 
     async def test_effort_maps_to_output_config(self):
         client = FakeAnthropicClient(message_result=anthropic_message_fixture())

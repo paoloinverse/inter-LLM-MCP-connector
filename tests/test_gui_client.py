@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import json
 import time
 
 import pytest
 
 from gui_fixtures import admin_server
+from subagent_mcp.core.errors import QueryCancelledError
 from subagent_mcp.gui.client import (
     DEFAULT_ADMIN_URL,
     AdminClient,
@@ -176,7 +176,7 @@ def test_queries_and_cancel(tmp_path):
             time.sleep(0.01)
         assert len(admin.adapter.requests) > before
         assert client.cancel_query(slow_id)["cancelled"] is True
-        with pytest.raises(concurrent.futures.CancelledError):
+        with pytest.raises(QueryCancelledError):
             future.result(10)
         for _ in range(200):
             if admin.adapter.aborted:

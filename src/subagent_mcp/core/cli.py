@@ -5,9 +5,12 @@ and return printable strings; the argparse wiring itself lands in SP-05. Secret
 values are never echoed in the returned text.
 """
 
+import re
 from collections.abc import Sequence
 
-from .errors import SecretStoreError
+from ..providers.registry import DEFAULT_BASE_URLS
+from ..schema import ProfileConfig, Provider
+from .errors import ConfigError, SecretStoreError
 from .exchange import CollisionPolicy, KeyPrompt, export_profiles, import_bundle
 from .secrets import KEYRING_SERVICE, SecretStore, make_keyring_ref
 from .store import ProfileStore
@@ -27,6 +30,62 @@ def cmd_profiles_list(store: ProfileStore) -> str:
             f"{profile.connection.model} | {marker}"
         )
     return "\n".join(lines)
+
+
+def _slugify_profile_id(name: str) -> str:
+    """Derive a filename-safe profile id from a display name (SP-08)."""
+    slug = re.sub(r"[^a-z0-9._-]+", "-", name.strip().lower())
+    slug = re.sub(r"-{2,}", "-", slug).strip("-._")
+    return slug[:128]
+
+
+def cmd_profiles_create(
+    store: ProfileStore,
+    *,
+    name: str,
+    provider: str,
+    model: str,
+    profile_id: str | None = None,
+    base_url: str | None = None,
+    activate: bool = False,
+) -> str:
+    """Create a profile from CLI flags (the headless counterpart of GUI Tab 2).
+
+    The first profile created in an empty store becomes active automatically;
+    ``activate=True`` switches an existing selection. API keys are stored
+    separately (``config key set``), so the profile JSON never carries one.
+    """
+    try:
+        provider_enum = Provider(provider)
+    except ValueError:
+        choices = ", ".join(item.value for item in Provider)
+        raise ConfigError(
+            f"Unknown provider {provider!r}; choose one of: {choices}."
+        ) from None
+    pid = (profile_id or _slugify_profile_id(name)).strip()
+    if not pid:
+        raise ConfigError("Profile id is empty; pass --id with a filename-safe id.")
+    if store.has_profile(pid):
+        raise ConfigError(f"Profile {pid!r} already exists; pass another --id.")
+    profile = ProfileConfig.model_validate(
+        {
+            "id": pid,
+            "name": name,
+            "provider": provider_enum,
+            "connection": {
+                "base_url": base_url or DEFAULT_BASE_URLS[provider_enum.value],
+                "model": model,
+            },
+        }
+    )
+    store.save_profile(profile)
+    activated = activate or store.get_state().active_profile_id is None
+    if activated:
+        store.set_active_profile(pid)
+    return (
+        f"Created profile {pid!r} ({provider_enum.value}, {model})"
+        + (" and made it active." if activated else ".")
+    )
 
 
 def cmd_profiles_show(store: ProfileStore, profile_id: str) -> str:

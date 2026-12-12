@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..providers.registry import DEFAULT_BASE_URLS
 from ..schema import CapabilityFlags
 
 PROVIDER_LABELS = {
@@ -18,15 +19,6 @@ PROVIDER_LABELS = {
     "deepseek": "DeepSeek",
     "anthropic": "Anthropic",
     "gemini": "Google Gemini",
-}
-
-#: Sensible starting points for new profiles (spec section 7.1 examples).
-DEFAULT_BASE_URLS = {
-    "openai": "https://api.openai.com/v1",
-    "openai_compat": "https://api.example.com/v1",
-    "deepseek": "https://api.deepseek.com",
-    "anthropic": "https://api.anthropic.com",
-    "gemini": "https://generativelanguage.googleapis.com",
 }
 
 #: Fallback when the adapter layer cannot be imported (e.g. trimmed install).

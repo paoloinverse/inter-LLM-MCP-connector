@@ -5,9 +5,52 @@ Kernel schema changes follow the append-only policy (see `plans/README.md`, work
 convention 2): breaking changes to `subagent_mcp.schema` require a CHANGELOG entry and
 a touch of every dependent sub-plan.
 
-## [Unreleased]
+## [0.1.0] - 2026-12-12
+
+First release. Kernel contract v1; Apache-2.0; Python 3.11+.
 
 ### Added
+- SP-08: integration, E2E, packaging and documentation (spec §9 Phase 4 + release
+  hygiene; plans/SP-08) — kernel schema untouched, contract stays v1:
+  * **Cooperative operator cancellation.** `QueryOrchestrator.query` now runs the
+    pipeline in a tracked *work* task; the Admin API / GUI Cancel button cancels
+    that task and the orchestrator raises the new `QueryCancelledError`, which the
+    MCP layer renders as an `is_error=True` tool result ("Query … was cancelled
+    from the control plane"). This removes the SDK modern streamable-HTTP writer's
+    `IndexError`/500 on a cancelled request handler and leaves the MCP session
+    usable. Client-side MCP cancellation (`notifications/cancelled`) still cancels
+    the handler and propagates `CancelledError`, per spec 6.1.
+  * **`subagent-mcp config profiles create`** — the headless counterpart of GUI
+    Tab 2: derives a filename-safe id from the name (or `--id`), fills the
+    provider's default base URL (shared `providers.registry.DEFAULT_BASE_URLS`
+    with the GUI), activates the first profile automatically and stores no
+    secret. Supports `--base-url`, `--activate`.
+  * **E2E tests.** `tests/test_e2e_daemon.py` starts a real `subagent-mcp
+    --daemon` subprocess, drives it with a real MCP Streamable HTTP client through
+    **12 concurrent multimodal queries** against a local OpenAI-compatible
+    upstream, cancels a query through the Admin API (asserting the `is_error`
+    result and a still-usable session) and verifies a clean SIGTERM (exit 0).
+    `tests/test_smoke_providers.py` is the opt-in real-provider smoke suite
+    (`SUBAGENT_MCP_SMOKE=1` + provider keys; `SUBAGENT_MCP_SMOKE_MULTIMODAL=1` for
+    images).
+  * **Packaging.** Wheel built with hatchling and installed into a fresh venv
+    with `[gui,extract]`; `subagent-mcp --daemon`, `--stdio` (proxy and
+    standalone) and `--gui` smoke-tested from the installed wheel. New
+    `docs/packaging.md` records per-OS config/log/runtime paths, keyring backends
+    and the PyInstaller caveat.
+  * **Documentation.** README 10-minute quickstart (GUI-first and headless),
+    per-provider guides (`docs/providers/`), security guide, troubleshooting,
+    packaging guide, E2E checklist, kernel schema change policy, and an updated
+    GUI manual checklist.
+  * **CI (prepared, parked).** The workflow installs `.[dev,gui]` (the `[dev]`
+    extra does not include PySide6), the Qt offscreen runtime libraries, runs
+    ruff + pytest on Python 3.11–3.13, and builds/installs the wheel in a clean
+    venv in a second job. It is parked at `pending-ci/ci.yml`: the repository
+    PAT still lacks GitHub's `workflow` scope, so pushing
+    `.github/workflows/ci.yml` is rejected. Commit it with a workflow-scoped
+    token.
+  * **License decision:** Apache-2.0 (permissive, patent grant; compatible with
+    the bundled SDKs).
 - SP-07: PySide6 control plane (spec §8, §9 Phase 4; plans/SP-07) — kernel schema
   untouched, contract stays v1:
   * `gui.client.AdminClient` — Qt-free, synchronous Admin API client used by the
@@ -287,3 +330,21 @@ a touch of every dependent sub-plan.
   optional Fernet + PBKDF2 password encryption, rename/overwrite/skip collision
   policies, missing-key prompt callback), thin `core.cli` helpers for the
   future `subagent-mcp config` command, and the `core.errors` exception family.
+
+### Fixed
+- SP-08: operator cancel (Admin API / GUI) no longer makes the MCP SDK's modern
+  streamable-HTTP writer index an empty result list and answer 500; the client now
+  receives a normal `is_error` tool result (see the SP-08 entry above).
+- SP-08: Anthropic thinking no longer defaults `max_tokens` to 4096 while also
+  defaulting `budget_tokens` to 4096 (the Messages API requires
+  `budget_tokens < max_tokens`). With thinking enabled and no `max_tokens`, the
+  default is now 8192; an explicit budget at/above `max_tokens` is reduced with a
+  warning, and `max_tokens <= 1024` raises a clean `ProviderError` instead of a
+  provider 400.
+
+### Changed
+- SP-08: `RequestRegistry.cancel` targets the orchestrator's work task (not the
+  MCP request handler); the record lifecycle and `query_cancelled` SSE event are
+  unchanged.
+- SP-08: CI and the development quickstart use `pip install -e ".[dev,gui]"`;
+  `[dev]` alone has never included PySide6.

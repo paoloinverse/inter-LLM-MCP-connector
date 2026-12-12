@@ -168,6 +168,25 @@ class NoActiveProfileError(OrchestrationError):
         )
 
 
+class QueryCancelledError(OrchestrationError):
+    """An operator cancelled the query from the control plane (SP-08).
+
+    Raised by the orchestrator when the Admin API (GUI Cancel button) cancels
+    the tracked *work* task. Unlike a client-side MCP cancellation - which
+    cancels the request handler itself and still propagates
+    ``asyncio.CancelledError`` - the handler survives this path, so the MCP
+    layer can answer with an ``is_error=True`` tool result instead of dropping
+    the request (which the SDK's streamable-HTTP writer cannot represent).
+    """
+
+    def __init__(self, request_id: str) -> None:
+        super().__init__(
+            f"Query {request_id} was cancelled from the control plane "
+            "(Admin API / GUI)."
+        )
+        self.request_id = request_id
+
+
 class ArtifactError(SubAgentMCPError):
     """An output artifact could not be saved (unsafe request id/filename, I/O)."""
 

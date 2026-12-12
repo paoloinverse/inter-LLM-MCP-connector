@@ -11,13 +11,23 @@ always carries ``usage``, ``warnings`` and ``saved_files`` (spec 3.1).
 Lifecycle and cancellation (spec 6.1)
 ------------------------------------
 Every query registers itself in the :class:`~subagent_mcp.core.registry.RequestRegistry`
-as ``queued`` (holding the caller's ``asyncio.Task``), flips to ``running``
-when the per-profile semaphore is acquired, and settles as ``completed`` /
-``failed`` / ``cancelled``. MCP transports run ``query()`` inside the request
-handler task, so a client-side MCP cancellation cancels that task: the
-``CancelledError`` propagates through ``adapter.complete()`` and aborts the
-upstream HTTP request. ``registry.cancel(request_id)`` (admin API, SP-06)
-drives the same path via the stored task handle.
+as ``queued`` (holding the tracked *work* ``asyncio.Task``), flips to
+``running`` when the per-profile semaphore is acquired, and settles as
+``completed`` / ``failed`` / ``cancelled``.
+
+Two cancellation paths exist, and they differ on purpose (SP-08):
+
+* **Client-side MCP cancellation** (``notifications/cancelled``) cancels the
+  request handler task; ``query()`` sees its own task being cancelled, cancels
+  the work task, waits for the adapter to unwind and re-raises
+  ``CancelledError`` so the SDK drops the request as the MCP spec requires.
+* **Operator cancellation** (Admin API ``POST /queries/{id}/cancel``, i.e. the
+  GUI Cancel button) cancels only the work task. The handler keeps running and
+  ``query()`` raises :class:`~subagent_mcp.core.errors.QueryCancelledError`, a
+  normal orchestration error, so the MCP layer can return an ``is_error=True``
+  tool result. Cancelling the handler task itself would make the SDK's modern
+  streamable-HTTP writer index an empty result list (``IndexError``) and answer
+  the client with a 500.
 
 Non-blocking audit (spec 6.1)
 -----------------------------
@@ -38,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import base64 as b64
+import contextlib
 import logging
 import mimetypes
 import time
@@ -66,7 +77,7 @@ from ..schema import (
     TransportKind,
 )
 from .artifacts import ArtifactSink
-from .errors import NoActiveProfileError
+from .errors import NoActiveProfileError, QueryCancelledError
 from .files import AttachmentResolver, FilePipelinePolicy
 from .mimerouter import MIMERouter, RoutedBatch
 from .registry import RequestRegistry
@@ -181,10 +192,17 @@ class QueryOrchestrator:
         *,
         transport: TransportKind | None = None,
     ) -> QuerySubagentResponse:
-        """Run one full query; registry tracks it from ``queued`` to settled."""
+        """Run one full query; registry tracks it from ``queued`` to settled.
+
+        The pipeline runs in its own work task so the registry can cancel the
+        upstream call without cancelling the MCP request handler (SP-08, see
+        the module docstring).
+        """
         request_id = uuid.uuid4().hex
+        started = time.perf_counter()
+        work_task = asyncio.create_task(self._execute(request, request_id, started))
         self._registry.register(
-            request_id, profile_id=request.profile, transport=transport
+            request_id, profile_id=request.profile, transport=transport, task=work_task
         )
         # The prompt is known before anything can fail: record it immediately so
         # the GUI inspector has context even for a query that never reached an
@@ -192,12 +210,14 @@ class QueryOrchestrator:
         self._registry.update_detail(
             request_id, prompt=request.prompt, include_thinking=request.include_thinking
         )
-        started = time.perf_counter()
         try:
-            response = await self._execute(request, request_id, started)
+            response = await asyncio.shield(work_task)
         except asyncio.CancelledError:
-            self._registry.mark_cancelled(request_id)
-            raise
+            handler_cancelled = _task_is_cancelling()
+            await self._cancel_work(request_id, work_task)
+            if handler_cancelled:
+                raise
+            raise QueryCancelledError(request_id) from None
         except Exception as exc:
             # Message is safe to surface: the error family never embeds secrets.
             self._registry.mark_failed(request_id, f"{type(exc).__name__}: {exc}")
@@ -209,6 +229,24 @@ class QueryOrchestrator:
             model_used=response.metadata.model_used,
         )
         return response
+
+    async def _cancel_work(self, request_id: str, work_task: asyncio.Task) -> None:
+        """Cancel the tracked work task, wait for adapter cleanup, settle.
+
+        ``asyncio.wait`` (rather than awaiting the task) keeps the work task's
+        own ``CancelledError`` from replacing the one this handler is already
+        handling; the registry then emits ``query_cancelled`` once the upstream
+        call has actually unwound.
+        """
+        if not work_task.done():
+            work_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait({work_task})
+        if work_task.done() and not work_task.cancelled():
+            # A race with a normal failure: retrieve it so asyncio does not log
+            # "Task exception was never retrieved" for a cancelled handler.
+            work_task.exception()
+        self._registry.mark_cancelled(request_id)
 
     async def list_profiles(self) -> ListProfilesResponse:
         """All configured profiles + the active pointer (spec 3.1).
@@ -437,6 +475,18 @@ class QueryOrchestrator:
             semaphore = asyncio.Semaphore(max(1, profile.connection.max_concurrency))
             self._semaphores[profile.id] = semaphore
         return semaphore
+
+
+def _task_is_cancelling() -> bool:
+    """True when the *current* task received ``cancel()`` (not a child).
+
+    ``Task.cancelling()`` counts explicit ``cancel()`` calls on this task;
+    a ``CancelledError`` propagated from an awaited child does not increment
+    it, which is exactly how operator cancellation is told apart from a
+    client-side MCP cancellation of the request handler.
+    """
+    current = asyncio.current_task()
+    return current is not None and current.cancelling() > 0
 
 
 def _join_blocks(blocks: list[ContentBlock], kind: str) -> str | None:

@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from admin_fixtures import admin_environment, sse_stream
 from provider_fixtures import make_profile
+from subagent_mcp.core.errors import QueryCancelledError
 from subagent_mcp.core.orchestrator import QueryOrchestrator
 from subagent_mcp.core.store import ProfileStore
 from subagent_mcp.providers.errors import MissingAPIKeyError, ProviderRequestError
@@ -464,7 +465,9 @@ async def test_queries_listing_and_cancel(tmp_path):
             "cancelled": True,
             "status": row["status"],
         }
-        with pytest.raises(asyncio.CancelledError):
+        # Operator cancel leaves the handler alive (SP-08): the caller sees a
+        # domain error, which the MCP layer renders as an is_error result.
+        with pytest.raises(QueryCancelledError):
             await task
         assert env.adapter.aborted is True
 
@@ -479,6 +482,52 @@ async def test_queries_listing_and_cancel(tmp_path):
         assert (await env.client.get("/queries?limit=abc")).status_code == 400
         assert (await env.client.post("/queries/nope/cancel")).status_code == 404
         assert (await env.client.get("/queries/nope")).status_code == 404
+
+
+async def test_operator_cancel_answers_mcp_client_with_tool_error(tmp_path):
+    """SP-08 regression: GUI cancel must not 500 the MCP request.
+
+    Before SP-08 the admin cancel cancelled the SDK request handler; the
+    modern streamable-HTTP writer then indexed an empty result list
+    (``IndexError``) and answered 500, which the real MCP client surfaced as
+    an ExceptionGroup. Operator cancel now cancels only the work task, so the
+    client receives a normal ``is_error`` tool result and the session stays
+    usable.
+    """
+    async with admin_environment(tmp_path) as env:
+        env.adapter.gate = asyncio.Event()
+        started = await env.client.post("/listener/start", json={"port": 0})
+        assert started.status_code == 200
+        url = started.json()["url"]
+
+        async with mcp_http_client(url) as client:
+            call = asyncio.create_task(
+                client.call_tool("query_subagent", {"prompt": "slow query"})
+            )
+            await asyncio.wait_for(env.adapter.started.wait(), timeout=5)
+            active = (await env.client.get("/queries?status=active")).json()["queries"]
+            assert len(active) == 1
+            rid = active[0]["request_id"]
+
+            cancelled = await env.client.post(f"/queries/{rid}/cancel")
+            assert cancelled.status_code == 200
+            assert cancelled.json()["cancelled"] is True
+
+            result = await asyncio.wait_for(call, timeout=10)
+            assert result.is_error is True
+            assert "cancelled" in result.content[0].text.lower()
+            assert rid in result.content[0].text
+
+            # The MCP session survived the cancelled request.
+            env.adapter.gate = None
+            follow_up = await client.call_tool(
+                "query_subagent", {"prompt": "after cancel"}
+            )
+            assert follow_up.is_error is not True
+
+        detail = (await env.client.get(f"/queries/{rid}")).json()["query"]
+        assert detail["status"] == "cancelled"
+        assert (await env.client.get("/queries?status=active")).json()["queries"] == []
 
 
 async def test_completed_query_appears_in_listing(tmp_path):

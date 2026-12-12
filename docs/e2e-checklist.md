@@ -1,0 +1,153 @@
+# End-to-End Checklist (SP-08)
+
+Two layers of evidence:
+
+1. **Automated, offline** - runs in CI, no keys, no network. This is the
+   regression gate and the fallback when real providers are flaky.
+2. **Manual, real clients/providers** - the checklist a human runs on a desktop
+   with Claude Desktop / Cursor and real API keys.
+
+## 1. Automated evidence (offline)
+
+| Check | Command | What it proves |
+| :-- | :-- | :-- |
+| Daemon E2E | `pytest -q tests/test_e2e_daemon.py` | Real `subagent-mcp --daemon` subprocess, real MCP Streamable HTTP client, **12 concurrent multimodal queries**, admin cancel answered as `is_error`, clean SIGTERM (exit 0). |
+| STDIO proxy + standalone | `pytest -q tests/test_stdio_transport.py` | Real `subagent-mcp --stdio` subprocess in both modes; proxy forwards to a daemon, standalone resolves a keyring key and calls an OpenAI-compatible upstream. |
+| GUI control plane | `pytest -q tests/test_gui_*.py` | Four tabs, SSE telemetry, cancel button, 300-event burst without freezing, real daemon spawn/stop. |
+| Full suite + lint | `pytest && ruff check .` | Regression sweep. |
+
+### Recorded run
+
+| Field | Value |
+| :-- | :-- |
+| Date | 2026-12-12 |
+| OS | **Linux** (headless sandbox, `QT_QPA_PLATFORM=offscreen`) |
+| Python | 3.13.12 |
+| mcp SDK | 2.3.0 |
+| PySide6 | 6.12.1 |
+| Result | Automated E2E + packaging smoke pass. Claude Desktop and Cursor desktop apps are **not installable in this headless environment** (no display, no app packages); the identical STDIO wire path was validated with the official MCP SDK client (`mcp.Client` over `StdioServerParameters`) in proxy and standalone modes. Real-provider smoke tests were skipped (no keys supplied). |
+
+## 2. Claude Desktop (STDIO)
+
+Config file:
+
+* macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
+* Windows: `%APPDATA%\Claude\claude_desktop_config.json`
+
+Proxy mode (recommended: one daemon, unified GUI monitoring, pooled clients):
+
+```json
+{
+  "mcpServers": {
+    "subagent-mcp": {
+      "command": "subagent-mcp",
+      "args": ["--stdio", "--mode", "proxy", "--url", "http://127.0.0.1:8765/mcp"]
+    }
+  }
+}
+```
+
+Standalone mode (Claude spawns its own process; no daemon needed):
+
+```json
+{
+  "mcpServers": {
+    "subagent-mcp": {
+      "command": "subagent-mcp",
+      "args": ["--stdio", "--mode", "standalone", "--profile", "openai-fast"]
+    }
+  }
+}
+```
+
+Steps:
+
+- [ ] Start the daemon for proxy mode (`subagent-mcp --daemon --host 127.0.0.1 --port 8765`).
+- [ ] Paste the snippet, quit Claude Desktop completely (menu bar/tray, not just the window) and reopen it.
+- [ ] The tools list shows `query_subagent`, `list_profiles`, `list_models`.
+- [ ] Ask: *Use query_subagent with profile `openai-fast` to reply with the single word pong.*
+- [ ] The GUI (Tab 4) shows the query row, then `completed` with usage and the answer.
+- [ ] Ask for a query with an image/PDF attachment; the inspector shows the attachment summary and saved files.
+- [ ] Cancel a long-running query from the GUI: the row turns `cancelled`, Claude receives a tool error, and the next tool call in the same chat still works.
+- [ ] Repeat with the standalone snippet (stop the daemon first or keep it; standalone ignores it).
+
+## 3. Cursor (STDIO)
+
+Config file: `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` in a project.
+Cursor requires the explicit `"type": "stdio"` for local servers:
+
+```json
+{
+  "mcpServers": {
+    "subagent-mcp": {
+      "type": "stdio",
+      "command": "subagent-mcp",
+      "args": ["--stdio", "--mode", "proxy", "--url", "http://127.0.0.1:8765/mcp"]
+    }
+  }
+}
+```
+
+Steps:
+
+- [ ] Cursor Settings -> MCP: the server is listed and the tools are discovered.
+- [ ] In Agent mode, ask for a query; the tool call succeeds and the GUI shows it.
+- [ ] Switch the snippet to standalone (`--mode standalone --profile ...`), reload the MCP servers, and repeat.
+- [ ] Confirm the Cursor process can see `subagent-mcp` on `PATH` (install it in the same environment Cursor uses, or use an absolute command path).
+
+## 4. MCP HTTP client (10+ concurrent)
+
+The automated daemon test covers this. To reproduce manually with a Python client:
+
+```python
+import asyncio
+from mcp import Client
+from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+
+async def main():
+    async with create_mcp_http_client() as http:
+        async with Client(streamable_http_client("http://127.0.0.1:8765/mcp", http_client=http)) as client:
+            await asyncio.gather(*[
+                client.call_tool("query_subagent", {"prompt": f"query {i}"})
+                for i in range(12)
+            ])
+
+asyncio.run(main())
+```
+
+- [ ] 12 calls complete; the GUI table shows 12 rows (newest first).
+- [ ] With `connection.max_concurrency` set to 4, no more than 4 upstream calls run at once.
+- [ ] Cancel one call from the GUI while the others run; only that call fails.
+
+## 5. Real-provider smoke tests
+
+These are opt-in and never run in CI:
+
+```bash
+SUBAGENT_MCP_SMOKE=1 \
+OPENAI_API_KEY=... DEEPSEEK_API_KEY=... ANTHROPIC_API_KEY=... GOOGLE_API_KEY=... \
+  pytest -q tests/test_smoke_providers.py -s
+```
+
+Options:
+
+* `SUBAGENT_MCP_SMOKE_MODEL_OPENAI` (and `_DEEPSEEK`, `_ANTHROPIC`, `_GEMINI`) pins a model; otherwise a cheap model is chosen from the live listing.
+* `SUBAGENT_MCP_SMOKE_MULTIMODAL=1` also sends a 1x1 PNG to providers whose adapter advertises vision.
+
+Each provider test does one model listing and one short completion. Record the
+models used and the date in this table when you run it:
+
+| Provider | Model | Text | Image | Date | Notes |
+| :-- | :-- | :-- | :-- | :-- | :-- |
+| OpenAI | | | | | |
+| DeepSeek | | | | | |
+| Anthropic | | | | | |
+| Gemini | | | | | |
+
+## 6. Acceptance summary
+
+| Criterion (plans/SP-08) | Status |
+| :-- | :-- |
+| E2E checklist passes on at least one OS | **Linux** - automated E2E + packaging smoke; desktop-app steps pending a machine with Claude Desktop/Cursor |
+| `pip install .` -> `--daemon`, `--stdio`, `--gui` work | Wheel installed in a fresh venv with `[gui,extract]`; all three entry points smoke-tested |
+| Docs take a new user install -> first query -> GUI in <10 min | README quickstart (GUI-first and headless paths) |

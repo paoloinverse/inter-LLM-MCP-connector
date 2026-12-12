@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import time
 
 import pytest
@@ -12,6 +11,7 @@ pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 
 from gui_fixtures import admin_server  # noqa: E402
+from subagent_mcp.core.errors import QueryCancelledError  # noqa: E402
 from subagent_mcp.gui.client import AdminClient  # noqa: E402
 from subagent_mcp.gui.main_window import MainWindow  # noqa: E402
 from subagent_mcp.gui.workers import ApiService  # noqa: E402
@@ -194,7 +194,7 @@ def test_activity_cancel_button(qtbot, window):
     qtbot.waitUntil(lambda: button.isEnabled(), timeout=5000)
     button.click()
     qtbot.waitUntil(lambda: tab.table.item(0, 3).text() == "cancelled", timeout=8000)
-    with pytest.raises(concurrent.futures.CancelledError):
+    with pytest.raises(QueryCancelledError):
         future.result(10)
     admin.set_gate(None)
 

@@ -24,6 +24,17 @@ from .errors import MissingAPIKeyError, UnknownProviderError
 from .gemini import GeminiAdapter
 from .openai import DeepSeekAdapter, OpenAIAdapter
 
+#: Sensible starting points for new profiles (spec section 7.1 examples).
+#: The GUI's "provider change" default and ``config profiles create`` share
+#: this table so a profile created headlessly matches one created in the GUI.
+DEFAULT_BASE_URLS: Mapping[str, str] = {
+    "openai": "https://api.openai.com/v1",
+    "openai_compat": "https://api.example.com/v1",
+    "deepseek": "https://api.deepseek.com",
+    "anthropic": "https://api.anthropic.com",
+    "gemini": "https://generativelanguage.googleapis.com",
+}
+
 #: Every provider enum value resolves (acceptance criterion, plans/SP-02).
 _ADAPTER_TYPES: Mapping[Provider, type[BaseProviderAdapter]] = {
     Provider.OPENAI: OpenAIAdapter,

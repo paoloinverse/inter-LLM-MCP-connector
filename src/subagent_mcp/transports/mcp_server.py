@@ -29,12 +29,20 @@ exceptions propagate to the SDK and surface as JSON-RPC errors.
 
 Cancellation (spec 6.1)
 -----------------------
-The orchestrator runs the query inside the handler task, which the SDK
-dispatcher tracks. When a client abandons a request it sends
-``notifications/cancelled``; the dispatcher cancels the in-flight scope, the
-``CancelledError`` propagates through ``QueryOrchestrator.query`` (registry
-marks the request ``cancelled``) and aborts the upstream HTTP call. Cancelled
-requests are never answered, per the SDK contract.
+The orchestrator runs the query pipeline in a tracked *work* task. Two paths
+settle it differently (SP-08):
+
+* A client that abandons a request sends ``notifications/cancelled``; the SDK
+dispatcher cancels the handler task, the ``CancelledError`` propagates through
+``QueryOrchestrator.query`` (registry marks the request ``cancelled``) and
+aborts the upstream HTTP call. Cancelled requests are never answered, per the
+SDK contract.
+* An operator cancel (Admin API / GUI) cancels only the work task.
+``QueryOrchestrator.query`` raises ``QueryCancelledError`` - an
+``OrchestrationError`` - which the handler below renders as an ``is_error``
+tool result, so a real MCP client sees *query cancelled* instead of a 500
+from the SDK's streamable-HTTP writer (it cannot represent a request that
+settles without a response).
 """
 
 from __future__ import annotations
