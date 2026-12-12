@@ -8,9 +8,10 @@ Distribution/package name: `subagent-mcp` (src layout, `src/subagent_mcp`).
 
 ## Status
 
-Phase 1 — SP-00 (bootstrap & kernel contracts) complete. See `plans/` in the project
-workspace for the sub-plan breakdown (SP-00..SP-08) and `tracking.md` for the
-append-only status log.
+Phases 1–2 complete (SP-00…SP-04); **SP-05** (Streamable HTTP + STDIO transports,
+binding security and the unified CLI) complete. SP-06 (admin API/telemetry), SP-07 (GUI)
+and SP-08 (integration/docs) remain. See `plans/` for the sub-plan breakdown and
+`tracking.md` for the append-only status log.
 
 ## Layout
 
@@ -33,6 +34,40 @@ pytest
 ```
 
 Requires Python 3.11+.
+
+## Running
+
+```bash
+# Profiles, keys and tokens
+subagent-mcp config profiles list
+subagent-mcp config key set my-profile          # prompts, never echoes
+subagent-mcp config token generate
+
+# HTTP daemon: loopback binds are open; non-loopback binds require a bearer token
+subagent-mcp --daemon --host 127.0.0.1 --port 8765
+
+# STDIO shim for Claude Desktop / Cursor / Cline (proxy to a daemon when one is
+# running, otherwise standalone from the on-disk profiles)
+subagent-mcp --stdio --profile my-profile
+```
+
+Claude Desktop-style client configuration:
+
+```json
+{
+  "mcpServers": {
+    "subagent-mcp": {
+      "command": "subagent-mcp",
+      "args": ["--stdio", "--profile", "my-profile"]
+    }
+  }
+}
+```
+
+HTTP clients connect to `http://127.0.0.1:8765/mcp` (add
+`Authorization: Bearer <token>` when the daemon binds a non-loopback interface).
+TLS is never terminated in-app: put a TLS-terminating reverse proxy in front of any
+non-loopback bind.
 
 ## License
 

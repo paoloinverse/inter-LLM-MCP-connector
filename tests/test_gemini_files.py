@@ -20,6 +20,7 @@ from subagent_mcp.providers.gemini_files import (
     RemoteGeminiFile,
     build_file_part,
 )
+from subagent_mcp.schema import NormalizedRequest
 
 
 class FakeGeminiAdapter:
@@ -304,9 +305,7 @@ def _b64(size: int) -> str:
     return base64.b64encode(b"x" * size).decode("ascii")
 
 
-def _video_request(size_b64: str) -> "NormalizedRequest":
-    from subagent_mcp.schema import NormalizedRequest
-
+def _video_request(size_b64: str) -> NormalizedRequest:
     return NormalizedRequest.model_validate(
         {
             "request_id": "req-files",
@@ -328,7 +327,6 @@ class TestAdapterFilesFlow:
     """complete() routes over-threshold media through the Files API."""
 
     async def test_large_media_uses_files_api_and_cleans_up(self):
-        from provider_fixtures import gemini_response_fixture
 
         client = FakeGeminiClient(
             generate_result=gemini_response_fixture(), files_states=["ACTIVE"]
@@ -358,7 +356,6 @@ class TestAdapterFilesFlow:
         assert [block.type for block in response.content] == ["text"]
 
     async def test_large_media_polls_until_active(self):
-        from provider_fixtures import gemini_response_fixture
 
         client = FakeGeminiClient(
             generate_result=gemini_response_fixture(),
@@ -371,7 +368,7 @@ class TestAdapterFilesFlow:
             # keep the test fast: shrink the backoff ladder
         )
         adapter.files_api_min_bytes = 16
-        lifecycle_kwargs = dict(poll_interval_sec=0.0, max_poll_interval_sec=0.0)
+        lifecycle_kwargs = {"poll_interval_sec": 0.0, "max_poll_interval_sec": 0.0}
 
         # complete() builds its own lifecycle with defaults; patch the class
         # default interval via the adapter-level knob only if present, else
@@ -392,7 +389,6 @@ class TestAdapterFilesFlow:
         assert response.content[0].type == "text"
 
     async def test_small_media_stays_inline(self):
-        from provider_fixtures import gemini_response_fixture
 
         client = FakeGeminiClient(generate_result=gemini_response_fixture())
         adapter = GeminiAdapter(
@@ -410,7 +406,6 @@ class TestAdapterFilesFlow:
         assert parts[1].inline_data.data == b"x" * 32
 
     async def test_files_api_disabled_keeps_large_media_inline(self):
-        from provider_fixtures import gemini_response_fixture
         from subagent_mcp.schema import CapabilityFlags
 
         client = FakeGeminiClient(generate_result=gemini_response_fixture())

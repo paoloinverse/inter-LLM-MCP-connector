@@ -65,7 +65,7 @@ from ..schema import (
     TransportKind,
 )
 from .artifacts import ArtifactSink
-from .errors import NoActiveProfileError, OrchestrationError
+from .errors import NoActiveProfileError
 from .files import AttachmentResolver, FilePipelinePolicy
 from .mimerouter import MIMERouter, RoutedBatch
 from .registry import RequestRegistry
@@ -106,6 +106,7 @@ class QueryOrchestrator:
         registry: RequestRegistry | None = None,
         router: MIMERouter | None = None,
         downloader: Any = None,
+        default_profile_id: str | None = None,
     ) -> None:
         self._store = store
         self._pool = pool
@@ -115,6 +116,7 @@ class QueryOrchestrator:
         self._registry = registry or RequestRegistry()
         self._router = router or MIMERouter()
         self._downloader = downloader
+        self._default_profile_id = default_profile_id
         self._semaphores: dict[str, asyncio.Semaphore] = {}
 
     # -- public surface ---------------------------------------------------------
@@ -171,7 +173,9 @@ class QueryOrchestrator:
             asyncio.to_thread(self._store.get_state),
             asyncio.to_thread(self._store.list_profiles),
         )
-        active = state.active_profile_id
+        # A CLI pin (`--stdio --profile <id>`) wins over the persisted pointer,
+        # so list_profiles advertises the profile queries actually use.
+        active = self._default_profile_id or state.active_profile_id
         summaries = [
             ProfileSummary(
                 id=profile.id,
@@ -248,6 +252,9 @@ class QueryOrchestrator:
     async def _resolve_profile(self, profile_id: str | None) -> ProfileConfig:
         if profile_id:
             return await asyncio.to_thread(self._store.get_profile, profile_id)
+        if self._default_profile_id:
+            # `--stdio --profile <id>` pins every unpinned request (SP-05).
+            return await asyncio.to_thread(self._store.get_profile, self._default_profile_id)
         state = await asyncio.to_thread(self._store.get_state)
         active = state.active_profile_id
         if not active:

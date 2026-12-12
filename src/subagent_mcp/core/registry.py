@@ -28,6 +28,7 @@ loop only (single-threaded asyncio daemons), so no locking is needed.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import Callable
@@ -114,10 +115,8 @@ class RequestRegistry:
         self._subscribers.append(callback)
 
         def unsubscribe() -> None:
-            try:
+            with contextlib.suppress(ValueError):
                 self._subscribers.remove(callback)
-            except ValueError:
-                pass
 
         return unsubscribe
 
@@ -248,10 +247,8 @@ class RequestRegistry:
         excess = len(settled) - self._max_settled
         for rid in settled[: max(0, excess)]:
             self._records.pop(rid, None)
-            try:
+            with contextlib.suppress(ValueError):
                 self._order.remove(rid)
-            except ValueError:
-                pass
 
 
 def _log_task_failure(task: asyncio.Task) -> None:

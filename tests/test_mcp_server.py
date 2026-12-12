@@ -7,14 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import base64 as b64
-import json
 
 import pytest
 from mcp import Client
 from mcp.shared.exceptions import MCPError
 from mcp.types import (
     BlobResourceContents,
-    CallToolResult,
     ImageContent,
     ResourceLink,
     TextContent,
@@ -35,7 +33,7 @@ from subagent_mcp.schema import (
     Usage,
 )
 from subagent_mcp.transports.mcp_server import build_mcp_server
-from test_orchestrator import MockAdapter, PNG_BYTES, add_profile
+from test_orchestrator import PNG_BYTES, MockAdapter, add_profile
 
 
 @pytest.fixture

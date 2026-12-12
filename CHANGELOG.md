@@ -8,6 +8,52 @@ a touch of every dependent sub-plan.
 ## [Unreleased]
 
 ### Added
+- SP-05: transports, binding security and the unified CLI (spec §6.2, §6.3, §9
+  Phase 3; plans/SP-05) — kernel schema untouched, contract stays v1:
+  * `transports.http.ListenerManager` — programmatic, idempotent
+    `start` / `stop` / `rebind` / `restart` of an MCP
+    `StreamableHTTPSessionManager` on Starlette + Uvicorn. Each (re)bind
+    builds a fresh session manager around the same low-level `Server`
+    (the SDK forbids reusing one after `run()`), supports `port=0` and
+    reports the actual bound port. Uvicorn's process-wide signal handlers
+    are disabled so the daemon owns SIGINT/SIGTERM.
+  * `transports.interfaces` — spec §6.2 discovery via `psutil.net_if_addrs()`:
+    `127.0.0.1`, `0.0.0.0`, then every active IPv4/IPv6 NIC (down and
+    duplicate/loopback entries skipped; IPv6 `%zone` suffixes preserved).
+    `validate_bind_host` accepts only IP literals/`localhost`.
+  * `transports.security` — pure-ASGI `BearerAuthMiddleware` (constant-time
+    token compare, `WWW-Authenticate: Bearer`, 401), optional IP/CIDR
+    allowlist (403, direct peer address), and `generate_auth_token()` for
+    the GUI's one-click generator. `ListenerManager` refuses any
+    non-loopback bind without a token, so a non-local listener is never
+    served open; TLS stays at a reverse proxy and non-loopback status
+    carries an explicit warning (silenced by `tls_terminated`).
+  * `transports.stdio` — spec §6.3 shim: **proxy mode** forwards every MCP
+    request to a running daemon through an SDK `Client` (queries execute in
+    the daemon, so they appear in its `RequestRegistry` and reuse pooled
+    provider connections; cancellation propagates as
+    `notifications/cancelled`), and **standalone mode** serves the embedded
+    orchestrator over stdin/stdout. `probe_daemon()` powers
+    `--mode auto` (proxy when `GET /health` answers, standalone otherwise).
+  * `transports.runtime.build_runtime` — one construction path for the
+    daemon and the standalone shim (SP-01 store, keyring, SP-02 adapter
+    pool, SP-04 registry + orchestrator).
+  * `transports.cli` + `__main__.py` + `[project.scripts] subagent-mcp` —
+    `--daemon` (host/port/token/allowlist/TLS-warning flags, auto-generates
+    and prints a token for non-loopback binds), `--stdio [--profile]`
+    (auto/proxy/standalone), `--gui` stub, and the `config profiles
+    list|show|delete|export|import`, `config active set`, `config key set`
+    and `config token generate` subcommands. Secrets are read from a
+    prompt/`--stdin` and never echoed; stdout stays clean in STDIO mode.
+  * `QueryOrchestrator(default_profile_id=…)` pins unpinned requests for
+    `--stdio --profile <id>` (standalone and proxy).
+  * `core.errors`: `TransportError` / `ListenerError` /
+    `ListenerConfigError` / `ListenerStartError` / `StdioTransportError`.
+  * Tests: interface discovery, security middleware, real-socket HTTP
+    integration (loopback open, non-loopback 401, allowlist 403, rebind
+    without restart, idempotent start/stop, HTTP cancellation), STDIO
+    proxy/standalone in-process and subprocess smoke tests (including a
+    fake OpenAI upstream + fake keyring backend), and CLI/config tests.
 - SP-04: orchestrator & MCP server core (spec §3, §6.1, plans/SP-04) — kernel
   schema untouched, contract stays v1:
   * `core.orchestrator.QueryOrchestrator` — the full per-query pipeline:

@@ -1,0 +1,228 @@
+"""SP-05 unified CLI: modes, config subcommands, secret-safe prompts."""
+
+from __future__ import annotations
+
+import io
+import json
+
+import pytest
+
+from provider_fixtures import make_profile
+from subagent_mcp.core.secrets import MemorySecretStore
+from subagent_mcp.core.store import ProfileStore
+from subagent_mcp.transports import cli
+
+
+def _setup_config(tmp_path):
+    store = ProfileStore(tmp_path)
+    store.save_profile(make_profile("deepseek", profile_id="deepseek-r1-prod"))
+    store.set_active_profile("deepseek-r1-prod")
+    return store
+
+
+def test_no_mode_prints_help(capsys):
+    assert cli.main([]) == 2
+    assert "usage: subagent-mcp" in capsys.readouterr().out
+
+
+def test_gui_is_a_stub(capsys):
+    assert cli.main(["--gui"]) == 0
+    assert "SP-07" in capsys.readouterr().err
+
+
+def test_modes_are_mutually_exclusive():
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--daemon", "--stdio"])
+    assert exc.value.code == 2
+
+
+def test_config_cannot_combine_with_a_mode():
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--daemon", "config", "profiles", "list"])
+    assert exc.value.code == 2
+
+
+def test_config_profiles_list_marks_active(tmp_path, capsys):
+    _setup_config(tmp_path)
+    assert cli.main(["--config-dir", str(tmp_path), "config", "profiles", "list"]) == 0
+    output = capsys.readouterr().out
+    assert "deepseek-r1-prod" in output
+    assert "*" in output
+
+
+def test_config_profiles_show_is_json(tmp_path, capsys):
+    _setup_config(tmp_path)
+    assert cli.main(
+        ["--config-dir", str(tmp_path), "config", "profiles", "show", "deepseek-r1-prod"]
+    ) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["id"] == "deepseek-r1-prod"
+    assert "api_key" not in payload
+
+
+def test_config_profiles_show_unknown_returns_1(tmp_path, capsys):
+    assert cli.main(
+        ["--config-dir", str(tmp_path), "config", "profiles", "show", "missing"]
+    ) == 1
+    assert "No profile with id" in capsys.readouterr().err
+
+
+def test_config_key_set_reads_stdin_and_never_echoes(tmp_path, monkeypatch, capsys):
+    _setup_config(tmp_path)
+    secret_store = MemorySecretStore()
+    monkeypatch.setattr(cli, "create_secret_store", lambda: secret_store)
+    monkeypatch.setattr("sys.stdin", io.StringIO("sk-super-secret\n"))
+
+    assert cli.main(
+        [
+            "--config-dir",
+            str(tmp_path),
+            "config",
+            "key",
+            "set",
+            "deepseek-r1-prod",
+            "--stdin",
+        ]
+    ) == 0
+    output = capsys.readouterr()
+    assert "sk-super-secret" not in output.out + output.err
+    assert secret_store.get_key("deepseek-r1-prod") == "sk-super-secret"
+    assert ProfileStore(tmp_path).get_profile("deepseek-r1-prod").keyring_ref
+
+
+def test_config_key_set_refuses_non_interactive_without_stdin(tmp_path, monkeypatch, capsys):
+    _setup_config(tmp_path)
+    monkeypatch.setattr(cli, "create_secret_store", lambda: MemorySecretStore())
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert cli.main(
+        ["--config-dir", str(tmp_path), "config", "key", "set", "deepseek-r1-prod"]
+    ) == 1
+    assert "--stdin" in capsys.readouterr().err
+
+
+def test_config_export_import_roundtrip(tmp_path, monkeypatch, capsys):
+    _setup_config(tmp_path)
+    monkeypatch.setattr(cli, "create_secret_store", lambda: MemorySecretStore())
+    bundle = tmp_path / "bundle.json"
+    assert cli.main(
+        [
+            "--config-dir",
+            str(tmp_path),
+            "config",
+            "profiles",
+            "export",
+            "--out",
+            str(bundle),
+        ]
+    ) == 0
+    assert "Exported 1 profile" in capsys.readouterr().out
+
+    other = tmp_path / "other"
+    assert cli.main(
+        ["--config-dir", str(other), "config", "profiles", "import", str(bundle)]
+    ) == 0
+    assert "imported=1" in capsys.readouterr().out
+    assert ProfileStore(other).has_profile("deepseek-r1-prod")
+
+
+def test_config_export_encrypted_with_stdin_password(tmp_path, monkeypatch, capsys):
+    _setup_config(tmp_path)
+    monkeypatch.setattr(cli, "create_secret_store", lambda: MemorySecretStore())
+    bundle = tmp_path / "bundle.enc"
+    monkeypatch.setattr("sys.stdin", io.StringIO("correct horse\n"))
+    assert cli.main(
+        [
+            "--config-dir",
+            str(tmp_path),
+            "config",
+            "profiles",
+            "export",
+            "--out",
+            str(bundle),
+            "--password-stdin",
+        ]
+    ) == 0
+    assert "encrypted" in capsys.readouterr().out
+
+    other = tmp_path / "other"
+    monkeypatch.setattr("sys.stdin", io.StringIO("correct horse\n"))
+    assert cli.main(
+        [
+            "--config-dir",
+            str(other),
+            "config",
+            "profiles",
+            "import",
+            str(bundle),
+            "--password-stdin",
+        ]
+    ) == 0
+    assert ProfileStore(other).has_profile("deepseek-r1-prod")
+
+
+def test_config_active_set(tmp_path, capsys):
+    _setup_config(tmp_path)
+    store = ProfileStore(tmp_path)
+    store.save_profile(make_profile("openai", profile_id="second"))
+    assert cli.main(
+        ["--config-dir", str(tmp_path), "config", "active", "set", "second"]
+    ) == 0
+    assert store.get_state().active_profile_id == "second"
+    assert "second" in capsys.readouterr().out
+
+
+def test_config_token_generate(capsys):
+    assert cli.main(["config", "token", "generate"]) == 0
+    token = capsys.readouterr().out.strip()
+    assert len(token) >= 43
+
+
+def test_config_profiles_delete_without_keyring(tmp_path, monkeypatch, capsys):
+    _setup_config(tmp_path)
+
+    def unavailable():
+        from subagent_mcp.core.errors import KeyringUnavailableError
+
+        raise KeyringUnavailableError("no keyring here")
+
+    monkeypatch.setattr(cli, "create_secret_store", unavailable)
+    assert cli.main(
+        ["--config-dir", str(tmp_path), "config", "profiles", "delete", "deepseek-r1-prod"]
+    ) == 0
+    assert "no key cleanup" in capsys.readouterr().out
+    assert not ProfileStore(tmp_path).has_profile("deepseek-r1-prod")
+
+
+def test_stdio_standalone_missing_profile_returns_1(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SUBAGENT_MCP_KEYRING_BACKEND", "memory")
+    assert cli.main(
+        [
+            "--config-dir",
+            str(tmp_path),
+            "--stdio",
+            "--mode",
+            "standalone",
+            "--profile",
+            "missing",
+        ]
+    ) == 1
+    assert "was not found" in capsys.readouterr().err
+
+
+def test_stdio_proxy_unreachable_returns_1(tmp_path, monkeypatch, capsys):
+    async def no_daemon(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(cli, "probe_daemon", no_daemon)
+    assert cli.main(
+        [
+            "--config-dir",
+            str(tmp_path),
+            "--stdio",
+            "--mode",
+            "proxy",
+            "--url",
+            "http://127.0.0.1:1/mcp",
+        ]
+    ) == 1
+    assert "No subagent-mcp daemon" in capsys.readouterr().err

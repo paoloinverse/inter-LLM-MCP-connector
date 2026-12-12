@@ -37,6 +37,9 @@ dependencies = [
     "cryptography>=51.0,<52",
 ]
 
+[project.scripts]
+subagent-mcp = "subagent_mcp.transports.cli:main"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=9.2",

@@ -170,3 +170,23 @@ class NoActiveProfileError(OrchestrationError):
 
 class ArtifactError(SubAgentMCPError):
     """An output artifact could not be saved (unsafe request id/filename, I/O)."""
+
+
+class TransportError(SubAgentMCPError):
+    """Base for transport-layer failures (SP-05 HTTP listener, STDIO shim)."""
+
+
+class ListenerError(TransportError):
+    """Base for HTTP listener problems."""
+
+
+class ListenerConfigError(ListenerError):
+    """The requested bind configuration is invalid or unsafe (spec 6.2)."""
+
+
+class ListenerStartError(ListenerError):
+    """The HTTP listener could not be started (bind failure, startup timeout)."""
+
+
+class StdioTransportError(TransportError):
+    """The STDIO shim could not reach its daemon or load its profile."""
