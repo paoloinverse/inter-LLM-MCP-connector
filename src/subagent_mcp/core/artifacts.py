@@ -46,6 +46,26 @@ _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _UNSAFE_FILENAME_PATTERN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
+def is_safe_request_id(request_id: str) -> bool:
+    """True when *request_id* is usable as an artifact directory name (SP-04).
+
+    The MCP resource layer (SP-04) parses ``subagent://outputs/{request_id}/
+    {filename}`` URIs and validates the segments with the same rules the sink
+    enforces on write, so a crafted URI can never escape ``output_dir``.
+    """
+    return bool(_REQUEST_ID_PATTERN.match(request_id or ""))
+
+
+def is_safe_filename(filename: str) -> bool:
+    """True when *filename* is usable as an artifact file name (SP-04)."""
+    name = (filename or "").strip()
+    return (
+        bool(name)
+        and name not in {".", ".."}
+        and not _UNSAFE_FILENAME_PATTERN.search(name)
+    )
+
+
 def default_output_dir() -> Path:
     """SP-03 default when ``FileIOPolicy.output_dir`` is unset.
 

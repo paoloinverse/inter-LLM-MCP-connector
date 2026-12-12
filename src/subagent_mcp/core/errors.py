@@ -148,5 +148,25 @@ class URLFetchError(FilePipelineError):
         self.reason = reason
 
 
+class OrchestrationError(SubAgentMCPError):
+    """Base for query-orchestration failures (SP-04).
+
+    Raised by :class:`subagent_mcp.core.orchestrator.QueryOrchestrator` for
+    conditions a caller can act on (missing profile selection, routing
+    dead-ends). The MCP layer turns these into ``is_error=True`` tool results
+    so the calling model can read the message and retry.
+    """
+
+
+class NoActiveProfileError(OrchestrationError):
+    """No profile was addressed and no active profile is configured."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "No profile addressed and no active profile is set; pass `profile` "
+            "or select one (list_profiles shows the candidates)."
+        )
+
+
 class ArtifactError(SubAgentMCPError):
     """An output artifact could not be saved (unsafe request id/filename, I/O)."""

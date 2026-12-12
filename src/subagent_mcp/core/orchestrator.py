@@ -1,0 +1,369 @@
+"""Query orchestrator (SP-04, spec sections 3.1, 5 and 6.1).
+
+The heart of the server: one ``query()`` call takes a kernel
+``QuerySubagentRequest``, resolves the target profile, merges profile defaults
+with per-call parameters, runs the SP-03 attachment pipeline (resolver + MIME
+router), enforces the per-profile concurrency semaphore, calls the SP-02
+adapter's ``complete()`` and persists any returned media through the SP-03
+artifact sink. The result is a kernel ``QuerySubagentResponse`` whose metadata
+always carries ``usage``, ``warnings`` and ``saved_files`` (spec 3.1).
+
+Lifecycle and cancellation (spec 6.1)
+------------------------------------
+Every query registers itself in the :class:`~subagent_mcp.core.registry.RequestRegistry`
+as ``queued`` (holding the caller's ``asyncio.Task``), flips to ``running``
+when the per-profile semaphore is acquired, and settles as ``completed`` /
+``failed`` / ``cancelled``. MCP transports run ``query()`` inside the request
+handler task, so a client-side MCP cancellation cancels that task: the
+``CancelledError`` propagates through ``adapter.complete()`` and aborts the
+upstream HTTP request. ``registry.cancel(request_id)`` (admin API, SP-06)
+drives the same path via the stored task handle.
+
+Non-blocking audit (spec 6.1)
+-----------------------------
+Synchronous disk I/O (profile store reads, keyring-backed adapter creation),
+CPU-heavy base64/MIME work (router) and artifact decoding all run via
+``asyncio.to_thread``; the event loop is never blocked. ``ArtifactSink`` and
+the resolver perform their own thread offloading internally.
+
+Sanitization note
+-----------------
+Parameter sanitization is the adapters' job (each ``complete()`` runs the SP-02
+engine and reports adjustments in ``NormalizedResponse.warnings``), so the
+orchestrator merges parameters but does not re-sanitize - warnings stay
+single-sourced and never duplicated.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64 as b64
+import mimetypes
+import time
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+from ..providers.base import BaseProviderAdapter
+from ..providers.registry import adapter_class_for, get_adapter
+from ..schema import (
+    Attachment,
+    CapabilityFlags,
+    ContentBlock,
+    ListModelsResponse,
+    ListProfilesResponse,
+    MediaBlock,
+    NormalizedRequest,
+    ProfileConfig,
+    ProfileSummary,
+    QueryMetadata,
+    QueryParameters,
+    QuerySubagentRequest,
+    QuerySubagentResponse,
+    SavedFile,
+    TextBlock,
+    TransportKind,
+)
+from .artifacts import ArtifactSink
+from .errors import NoActiveProfileError, OrchestrationError
+from .files import AttachmentResolver, FilePipelinePolicy
+from .mimerouter import MIMERouter, RoutedBatch
+from .registry import RequestRegistry
+from .store import ProfileStore
+
+#: Adapter factory seam: ``(profile) -> adapter``. Tests inject mocks here;
+#: the default path builds (and caches) real adapters through the pool.
+AdapterFactory = Callable[[ProfileConfig], BaseProviderAdapter]
+
+
+def _dedupe(items: list[str]) -> list[str]:
+    """Order-preserving de-duplication (warning lists stay deterministic)."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def _extension_for(mime_type: str | None) -> str:
+    ext = mimetypes.guess_extension((mime_type or "").lower()) or ""
+    return ext if ext.startswith(".") else ".bin"
+
+
+class QueryOrchestrator:
+    """Runs ``query_subagent`` / ``list_profiles`` / ``list_models`` end to end."""
+
+    def __init__(
+        self,
+        store: ProfileStore,
+        *,
+        pool: Any = None,
+        secret_store: Any = None,
+        adapter_factory: AdapterFactory | None = None,
+        sink: ArtifactSink | None = None,
+        registry: RequestRegistry | None = None,
+        router: MIMERouter | None = None,
+        downloader: Any = None,
+    ) -> None:
+        self._store = store
+        self._pool = pool
+        self._secret_store = secret_store
+        self._adapter_factory = adapter_factory
+        self._sink = sink
+        self._registry = registry or RequestRegistry()
+        self._router = router or MIMERouter()
+        self._downloader = downloader
+        self._semaphores: dict[str, asyncio.Semaphore] = {}
+
+    # -- public surface ---------------------------------------------------------
+
+    @property
+    def registry(self) -> RequestRegistry:
+        """The lifecycle registry (SP-06 subscribes to it for SSE telemetry)."""
+        return self._registry
+
+    async def get_sink(self) -> ArtifactSink:
+        """The artifact sink, lazily built from the store's file-I/O policy."""
+        if self._sink is None:
+            file_io = await asyncio.to_thread(self._store.get_file_io)
+            policy = FilePipelinePolicy.from_file_io_policy(file_io)
+            self._sink = ArtifactSink(output_dir=policy.output_dir)
+        return self._sink
+
+    async def query(
+        self,
+        request: QuerySubagentRequest,
+        *,
+        transport: TransportKind | None = None,
+    ) -> QuerySubagentResponse:
+        """Run one full query; registry tracks it from ``queued`` to settled."""
+        request_id = uuid.uuid4().hex
+        self._registry.register(
+            request_id, profile_id=request.profile, transport=transport
+        )
+        started = time.perf_counter()
+        try:
+            response = await self._execute(request, request_id, started)
+        except asyncio.CancelledError:
+            self._registry.mark_cancelled(request_id)
+            raise
+        except Exception as exc:
+            # Message is safe to surface: the error family never embeds secrets.
+            self._registry.mark_failed(request_id, f"{type(exc).__name__}: {exc}")
+            raise
+        self._registry.mark_completed(
+            request_id,
+            usage=response.metadata.usage,
+            latency_ms=response.metadata.latency_ms,
+            model_used=response.metadata.model_used,
+        )
+        return response
+
+    async def list_profiles(self) -> ListProfilesResponse:
+        """All configured profiles + the active pointer (spec 3.1).
+
+        Capabilities come from the provider's adapter preset (no client
+        construction, so no API key is required to list).
+        """
+        state, profiles = await asyncio.gather(
+            asyncio.to_thread(self._store.get_state),
+            asyncio.to_thread(self._store.list_profiles),
+        )
+        active = state.active_profile_id
+        summaries = [
+            ProfileSummary(
+                id=profile.id,
+                name=profile.name,
+                provider=profile.provider,
+                model=profile.connection.model,
+                active=profile.id == active,
+                capabilities=adapter_class_for(profile.provider).default_capabilities,
+            )
+            for profile in profiles
+        ]
+        return ListProfilesResponse(active=active, profiles=summaries)
+
+    async def list_models(self, profile_id: str | None = None) -> ListModelsResponse:
+        """Live model listing from the target profile's provider endpoint."""
+        profile = await self._resolve_profile(profile_id)
+        adapter = await self._get_adapter(profile)
+        models = await adapter.list_models()
+        return ListModelsResponse(provider=adapter.provider, models=models)
+
+    # -- pipeline internals ---------------------------------------------------------
+
+    async def _execute(
+        self, request: QuerySubagentRequest, request_id: str, started: float
+    ) -> QuerySubagentResponse:
+        warnings: list[str] = []
+        profile = await self._resolve_profile(request.profile)
+        self._registry.set_profile(request_id, profile.id)
+
+        adapter = await self._get_adapter(profile)
+        caps = adapter.capabilities
+
+        params, include_thinking, system_prompt = self._merge_policy(
+            profile, request, warnings
+        )
+
+        attachments: list[Attachment] = []
+        prompt = request.prompt
+        if request.attachments:
+            batch = await self._route_attachments(request.attachments, caps)
+            attachments = batch.attachments
+            prompt = _splice_text(prompt, batch.text_blocks)
+
+        normalized = NormalizedRequest(
+            request_id=request_id,
+            model=profile.connection.model,
+            prompt=prompt,
+            system_prompt=system_prompt,
+            attachments=attachments,
+            parameters=params,
+            include_thinking=include_thinking,
+            profile_id=profile.id,
+        )
+
+        semaphore = self._semaphore_for(profile)
+        async with semaphore:
+            self._registry.mark_running(request_id)
+            provider_response = await adapter.complete(normalized)
+
+        content, saved_files = await self._collect_artifacts(request_id, provider_response.content)
+        latency_ms = (time.perf_counter() - started) * 1000.0
+
+        metadata = QueryMetadata(
+            request_id=request_id,
+            model_used=provider_response.model_used or profile.connection.model,
+            profile=profile.id,
+            usage=provider_response.usage,
+            latency_ms=latency_ms,
+            warnings=_dedupe([*provider_response.warnings, *warnings]),
+            saved_files=saved_files,
+        )
+        return QuerySubagentResponse(content=content, metadata=metadata)
+
+    async def _resolve_profile(self, profile_id: str | None) -> ProfileConfig:
+        if profile_id:
+            return await asyncio.to_thread(self._store.get_profile, profile_id)
+        state = await asyncio.to_thread(self._store.get_state)
+        active = state.active_profile_id
+        if not active:
+            raise NoActiveProfileError()
+        return await asyncio.to_thread(self._store.get_profile, active)
+
+    async def _get_adapter(self, profile: ProfileConfig) -> BaseProviderAdapter:
+        if self._adapter_factory is not None:
+            return self._adapter_factory(profile)
+        return await asyncio.to_thread(
+            get_adapter, profile, secret_store=self._secret_store, pool=self._pool
+        )
+
+    def _merge_policy(
+        self,
+        profile: ProfileConfig,
+        request: QuerySubagentRequest,
+        warnings: list[str],
+    ) -> tuple[QueryParameters, bool, str | None]:
+        """Per-call parameters override profile defaults field by field."""
+        call = request.parameters
+        defaults = profile.defaults
+        merged: dict[str, Any] = {}
+        for name in QueryParameters.model_fields:
+            value = getattr(call, name, None) if call is not None else None
+            if value is None:
+                value = getattr(defaults, name, None)
+            merged[name] = value
+        params = QueryParameters.model_validate(merged)
+
+        default_thinking = profile.response_policy.include_thinking_default
+        include_thinking = default_thinking
+        if request.include_thinking is not None and request.include_thinking != default_thinking:
+            if profile.response_policy.allow_client_override:
+                include_thinking = request.include_thinking
+            else:
+                warnings.append(
+                    "include_thinking override ignored: profile "
+                    "response_policy.allow_client_override is false."
+                )
+
+        system_prompt = (
+            request.system_prompt
+            if request.system_prompt is not None
+            else defaults.system_prompt
+        )
+        return params, include_thinking, system_prompt
+
+    async def _route_attachments(
+        self, attachments: list[Attachment], caps: CapabilityFlags
+    ) -> RoutedBatch:
+        """SP-03 pipeline: resolve (IO) then route (CPU) - both off the loop."""
+        file_io = await asyncio.to_thread(self._store.get_file_io)
+        policy = FilePipelinePolicy.from_file_io_policy(file_io)
+        resolver = AttachmentResolver(
+            policy, capabilities=caps, downloader=self._downloader
+        )
+        resolved = await resolver.resolve_all(attachments)
+        return await asyncio.to_thread(self._router.route_all, resolved, caps)
+
+    async def _collect_artifacts(
+        self, request_id: str, blocks: list[ContentBlock]
+    ) -> tuple[list[ContentBlock], list[SavedFile]]:
+        """Persist returned media via the sink (spec 5.3).
+
+        Under the inline threshold the block keeps its base64 payload (and the
+        MCP layer renders ``ImageContent`` / base64 ``EmbeddedResource``);
+        above it the payload is dropped (``data=None``), so tool responses
+        never bloat with huge payloads (spec 3.2). Either way ``url`` and
+        ``filename`` carry the saved ``subagent://outputs/...`` resource URI
+        and on-disk name for the MCP layer and metadata consumers.
+        """
+        if not blocks:
+            return [], []
+        sink = await self.get_sink()
+        content: list[ContentBlock] = []
+        saved: list[SavedFile] = []
+        index = 0
+        for block in blocks:
+            if block.type != "media" or not block.data:
+                content.append(block)
+                continue
+            index += 1
+            raw = await asyncio.to_thread(b64.b64decode, block.data)
+            filename = block.filename or f"artifact-{index}{_extension_for(block.mime_type)}"
+            record = await sink.save(request_id, filename, raw, block.mime_type)
+            saved.append(record.saved)
+            content.append(
+                MediaBlock(
+                    mime_type=block.mime_type,
+                    data=record.inline.data if record.inline is not None else None,
+                    url=record.saved.uri,
+                    filename=record.saved.filename,
+                )
+            )
+        return content, saved
+
+    def _semaphore_for(self, profile: ProfileConfig) -> asyncio.Semaphore:
+        semaphore = self._semaphores.get(profile.id)
+        if semaphore is None:
+            semaphore = asyncio.Semaphore(max(1, profile.connection.max_concurrency))
+            self._semaphores[profile.id] = semaphore
+        return semaphore
+
+
+def _splice_text(prompt: str, text_blocks: list[TextBlock]) -> str:
+    """Append routed text attachments to the prompt (deterministic headers).
+
+    The MIME router already formats plain-text/code/JSON attachments as
+    ``TextBlock``s with filename headers; the orchestrator splices them after
+    the user prompt so the provider sees one coherent user turn.
+    """
+    if not text_blocks:
+        return prompt
+    joined = "\n\n".join(block.text for block in text_blocks)
+    return f"{prompt}\n\n{joined}" if prompt else joined
+
+
+__all__ = ["QueryOrchestrator", "AdapterFactory"]

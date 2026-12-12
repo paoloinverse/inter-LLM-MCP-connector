@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import base64 as b64
 import math
+import mimetypes
 import time
 from typing import Any
 
@@ -49,7 +50,16 @@ from .errors import (
     ProviderRequestError,
     UnsupportedAttachmentError,
 )
+from .gemini_files import GeminiFileLifecycle, GeminiFileSpec, build_file_part
 from .sanitize import sanitize_parameters
+
+#: Per-file raw-byte threshold above which media attachments go through the
+#: Gemini Files API (upload -> poll ACTIVE -> ``file_data`` reference ->
+#: cleanup, spec 5.2) instead of inline base64. Gemini's inline request limit
+#: is ~20 MB total; 4 MiB per file keeps headroom for several attachments.
+#: Tests and unusual deployments may override the instance attribute
+#: ``files_api_min_bytes``.
+FILES_API_MIN_BYTES = 4 * 1024 * 1024
 
 #: Kernel reasoning effort -> Gemini ``ThinkingLevel`` (MINIMAL/XHIGH have no
 #: kernel counterpart in v1 and are never produced here).
@@ -65,6 +75,10 @@ class GeminiAdapter(BaseProviderAdapter):
 
     _default_provider = Provider.GEMINI
     default_capabilities = GEMINI_CAPABILITIES
+
+    #: Media attachments whose decoded size exceeds this go through the
+    #: Files API lifecycle instead of inline base64 (spec 5.2).
+    files_api_min_bytes: int = FILES_API_MIN_BYTES
 
     def _build_client(self) -> Any:
         from google import genai  # local import: SDK-drift isolation
@@ -148,9 +162,13 @@ class GeminiAdapter(BaseProviderAdapter):
 
     # -- request building ----------------------------------------------------
 
-    def _attachment_parts(self, attachment: Attachment) -> Any:
-        from google.genai import types as gt  # local import: SDK-drift isolation
+    def _validated_attachment(self, attachment: Attachment) -> tuple[str, bytes]:
+        """Validate one attachment; returns ``(mime_type, raw_bytes)``.
 
+        Source-type, native-MIME and capability gates run in the historical
+        order (path -> url -> native -> capability -> base64) so error messages
+        stay stable across the SP-02/SP-04 refactor.
+        """
         provider = self.provider
         caps = self.capabilities
         mime = (attachment.mime_type or "").lower()
@@ -174,14 +192,14 @@ class GeminiAdapter(BaseProviderAdapter):
         if attachment.source_type is SourceType.PATH:
             raise UnsupportedAttachmentError(
                 provider,
-                "path attachments must be read (and uploaded via the Files API hook "
-                f"once SP-03 lands) before reaching the adapter (got {attachment.data!r})",
+                "path attachments must be read (and handed to the SP-03 Gemini "
+                f"Files lifecycle) before reaching the adapter (got {attachment.data!r})",
             )
         if attachment.source_type is SourceType.URL:
             raise UnsupportedAttachmentError(
                 provider,
                 "URL inputs go through the Gemini Files API (SP-03 lifecycle); "
-                "inline base64 is the only direct source in SP-02",
+                "the router already delivers bytes for url_inputs=False profiles",
             )
         if not inline_allowed:
             raise UnsupportedAttachmentError(
@@ -197,14 +215,35 @@ class GeminiAdapter(BaseProviderAdapter):
             raise UnsupportedAttachmentError(
                 provider, f"attachment {attachment.filename or '<unnamed>'} is not valid base64"
             ) from exc
-        return gt.Part(inline_data=gt.Blob(mime_type=mime, data=raw))
+        return mime, raw
 
-    def _build_contents(self, request: NormalizedRequest) -> list[Any]:
-        from google.genai import types as gt
+    def _build_request_parts(
+        self, request: NormalizedRequest
+    ) -> tuple[list[Any], list[tuple[str, Any]]]:
+        """Split attachments into content slots (spec 5.2).
 
-        parts: list[Any] = [gt.Part(text=request.prompt)]
-        parts.extend(self._attachment_parts(a) for a in request.attachments)
-        return [gt.Content(role="user", parts=parts)]
+        Returns ``(prefix_parts, slots)`` where each slot is ``("inline", Part)``
+        or ``("file", GeminiFileSpec)``. Media larger than
+        ``files_api_min_bytes`` becomes a Files API spec (uploaded, polled to
+        ACTIVE and referenced via ``build_file_part`` inside
+        :class:`GeminiFileLifecycle`); everything else stays inline base64.
+        """
+        from google.genai import types as gt  # local import: SDK-drift isolation
+
+        prefix: list[Any] = [gt.Part(text=request.prompt)]
+        slots: list[tuple[str, Any]] = []
+        use_files_api = bool(self.capabilities.files_api)
+        for index, attachment in enumerate(request.attachments):
+            mime, raw = self._validated_attachment(attachment)
+            if use_files_api and len(raw) > self.files_api_min_bytes:
+                ext = mimetypes.guess_extension(mime) or ".bin"
+                filename = attachment.filename or f"attachment-{index + 1}{ext}"
+                slots.append(
+                    ("file", GeminiFileSpec(filename=filename, data=raw, mime_type=mime))
+                )
+            else:
+                slots.append(("inline", gt.Part(inline_data=gt.Blob(mime_type=mime, data=raw))))
+        return prefix, slots
 
     def _build_config(
         self, request: NormalizedRequest, params: dict[str, Any]
@@ -288,6 +327,8 @@ class GeminiAdapter(BaseProviderAdapter):
     # -- main entry point ---------------------------------------------------------
 
     async def complete(self, request: NormalizedRequest) -> NormalizedResponse:
+        from google.genai import types as gt  # local import: SDK-drift isolation
+
         started = time.perf_counter()
         try:
             sanitized = sanitize_parameters(
@@ -297,14 +338,32 @@ class GeminiAdapter(BaseProviderAdapter):
                 params=request.parameters,
             )
             warnings: list[str] = list(sanitized.warnings)
-            contents = self._build_contents(request)
+            prefix_parts, slots = self._build_request_parts(request)
+            file_specs = [payload for kind, payload in slots if kind == "file"]
             config = self._build_config(request, sanitized.params)
-            response = await self.client.aio.models.generate_content(
-                model=request.model, contents=contents, config=config
-            )
-            blocks, parse_warnings, usage, finish_reason, model_used = self._parse_response(
-                response, request.include_thinking
-            )
+
+            async def infer(remote_files: list[Any]) -> Any:
+                """Build final parts (uploaded files referenced by URI) and call."""
+                parts = list(prefix_parts)
+                file_iter = iter(build_file_part(remote) for remote in remote_files)
+                for kind, payload in slots:
+                    parts.append(next(file_iter) if kind == "file" else payload)
+                response = await self.client.aio.models.generate_content(
+                    model=request.model,
+                    contents=[gt.Content(role="user", parts=parts)],
+                    config=config,
+                )
+                return self._parse_response(response, request.include_thinking)
+
+            if file_specs:
+                # Large media: upload -> poll ACTIVE -> infer -> cleanup (spec 5.2).
+                lifecycle = GeminiFileLifecycle(self)
+                blocks, parse_warnings, usage, finish_reason, model_used = (
+                    await lifecycle.run(file_specs, infer)
+                )
+            else:
+                blocks, parse_warnings, usage, finish_reason, model_used = await infer([])
+            warnings += parse_warnings
             return NormalizedResponse(
                 request_id=request.request_id,
                 content=blocks,

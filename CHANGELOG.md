@@ -8,6 +8,54 @@ a touch of every dependent sub-plan.
 ## [Unreleased]
 
 ### Added
+- SP-04: orchestrator & MCP server core (spec §3, §6.1, plans/SP-04) — kernel
+  schema untouched, contract stays v1:
+  * `core.orchestrator.QueryOrchestrator` — the full per-query pipeline:
+    profile resolution (explicit id or active profile, else
+    `NoActiveProfileError`), parameter merge (per-call overrides win over
+    profile defaults; sanitization stays in the SP-02 adapters so warnings
+    arrive once), `include_thinking` policy gate with a metadata warning when
+    `response_policy.allow_client_override` is false, system-prompt fallback,
+    SP-03 attachment routing (resolver -> MIME router; text blocks spliced
+    into the prompt, media forwarded as kernel attachments), per-profile
+    `asyncio.Semaphore` (`connection.max_concurrency`) around the upstream
+    call, SP-03 artifact sink for returned media (inline payload kept under
+    the threshold, above it the block carries only its
+    `subagent://outputs/...` URI) and complete `QueryMetadata`
+    (request_id/model_used/profile/usage/latency_ms/warnings/saved_files).
+    Non-blocking audit (spec 6.1): store reads, adapter construction
+    (keyring), MIME routing, base64 decode and artifact writes all run via
+    `asyncio.to_thread`.
+  * `core.registry.RequestRegistry` — request_id -> record
+    (task/profile/transport/status/started_at/usage/latency/error) with
+    `queued -> running -> completed|failed|cancelled` transitions, FIFO
+    eviction of settled records and `started`/`completed`/`failed`/
+    `cancelled` event hooks (sync or async subscribers, exceptions
+    swallowed) for SP-06 telemetry; `registry.cancel(request_id)` signals
+    the tracked task so admin cancellation reuses the MCP cancel path.
+  * `transports.mcp_server.build_mcp_server` — official `mcp` SDK (v2)
+    low-level `Server` exposing the kernel pydantic schemas verbatim:
+    tools `query_subagent` (QuerySubagentRequest -> QuerySubagentResponse),
+    `list_profiles` (with adapter-class capability presets) and `list_models`
+    (active or named profile); resource template
+    `subagent://outputs/{request_id}/{filename}` backed by the artifact sink
+    (text-ish artifacts as `TextResourceContents`, binaries as
+    `BlobResourceContents`; traversal/unknown URIs rejected). Expected
+    errors (validation, `SubAgentMCPError`, `ProviderError`, unknown tool)
+    come back as `is_error=True` results; content rendering maps
+    text/thinking -> `TextContent`, inline images -> `ImageContent`, other
+    inline media -> `EmbeddedResource`, above-threshold/remote media ->
+    `ResourceLink`. Client cancellation cancels the SDK handler scope, so
+    `CancelledError` propagates through the orchestrator into the upstream
+    SDK call and aborts it (spec 6.1).
+  * `providers.gemini.GeminiAdapter` now wires the SP-03 `GeminiFileLifecycle`
+    (spec 5.2): media attachments over `files_api_min_bytes` (default 4 MiB,
+    overridable per instance) upload via the Files API while `complete()`
+    runs, poll to ACTIVE, send `file_data` parts and always clean up
+    (`finally`), including on inference failure or FAILED remote state.
+  * `core.errors`: `OrchestrationError` / `NoActiveProfileError`.
+  * `core.artifacts`: public `is_safe_request_id` / `is_safe_filename`
+    helpers (same rules the sink enforces on write) for the resource layer.
 - SP-03: multimodal & file pass-through pipeline (spec §5, plans/SP-03) —
   `subagent_mcp.core.files` / `core.mimerouter` / `core.artifacts` and
   `providers.gemini_files` (kernel schema untouched, contract stays v1):

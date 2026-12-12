@@ -291,3 +291,170 @@ def test_base64_fixture_still_valid():
     assert base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
     )[:4] == b"\x89PNG"
+
+
+# ---------------------------------------------------------------------------
+# SP-04: GeminiAdapter.complete() wires the lifecycle for large media (spec 5.2)
+# ---------------------------------------------------------------------------
+
+from provider_fixtures import FakeGeminiClient, gemini_response_fixture  # noqa: E402
+
+
+def _b64(size: int) -> str:
+    return base64.b64encode(b"x" * size).decode("ascii")
+
+
+def _video_request(size_b64: str) -> "NormalizedRequest":
+    from subagent_mcp.schema import NormalizedRequest
+
+    return NormalizedRequest.model_validate(
+        {
+            "request_id": "req-files",
+            "model": "gemini-2.5-pro",
+            "prompt": "describe this clip",
+            "attachments": [
+                {
+                    "source_type": "base64",
+                    "data": size_b64,
+                    "mime_type": "video/mp4",
+                    "filename": "clip.mp4",
+                }
+            ],
+        }
+    )
+
+
+class TestAdapterFilesFlow:
+    """complete() routes over-threshold media through the Files API."""
+
+    async def test_large_media_uses_files_api_and_cleans_up(self):
+        from provider_fixtures import gemini_response_fixture
+
+        client = FakeGeminiClient(
+            generate_result=gemini_response_fixture(), files_states=["ACTIVE"]
+        )
+        adapter = GeminiAdapter(
+            base_url="https://generativelanguage.googleapis.com",
+            api_key="gemin-test-key",
+            client=client,
+        )
+        adapter.files_api_min_bytes = 16  # test threshold: 32 raw bytes > 16
+
+        response = await adapter.complete(_video_request(_b64(32)))
+
+        assert len(client.files_upload_calls) == 1
+        upload = client.files_upload_calls[0]
+        assert upload["data"] == b"x" * 32
+        assert upload["mime_type"] == "video/mp4"
+        assert upload["display_name"] == "clip.mp4"
+        # cleanup ran in the finally block
+        assert client.files_delete_calls == ["files/1"]
+        # inference referenced the remote file, not inline bytes
+        parts = client.generate_calls[0]["contents"][0].parts
+        assert parts[0].text == "describe this clip"
+        assert parts[1].inline_data is None
+        assert parts[1].file_data.file_uri == "https://files.example/1"
+        assert parts[1].file_data.mime_type == "video/mp4"
+        assert [block.type for block in response.content] == ["text"]
+
+    async def test_large_media_polls_until_active(self):
+        from provider_fixtures import gemini_response_fixture
+
+        client = FakeGeminiClient(
+            generate_result=gemini_response_fixture(),
+            files_states=["PROCESSING", "PROCESSING", "ACTIVE"],
+        )
+        adapter = GeminiAdapter(
+            base_url="https://generativelanguage.googleapis.com",
+            api_key="gemin-test-key",
+            client=client,
+            # keep the test fast: shrink the backoff ladder
+        )
+        adapter.files_api_min_bytes = 16
+        lifecycle_kwargs = dict(poll_interval_sec=0.0, max_poll_interval_sec=0.0)
+
+        # complete() builds its own lifecycle with defaults; patch the class
+        # default interval via the adapter-level knob only if present, else
+        # accept one real 0.5s backoff (still < 1s total).
+        original_init = GeminiFileLifecycle.__init__
+
+        def fast_init(self, adapter_arg, **kwargs):
+            original_init(self, adapter_arg, **{**lifecycle_kwargs, **kwargs})
+
+        GeminiFileLifecycle.__init__ = fast_init
+        try:
+            response = await adapter.complete(_video_request(_b64(32)))
+        finally:
+            GeminiFileLifecycle.__init__ = original_init
+
+        assert client.files_get_calls.count("files/1") >= 3
+        assert client.files_delete_calls == ["files/1"]
+        assert response.content[0].type == "text"
+
+    async def test_small_media_stays_inline(self):
+        from provider_fixtures import gemini_response_fixture
+
+        client = FakeGeminiClient(generate_result=gemini_response_fixture())
+        adapter = GeminiAdapter(
+            base_url="https://generativelanguage.googleapis.com",
+            api_key="gemin-test-key",
+            client=client,
+        )  # default threshold: 4 MiB, attachment is tiny
+
+        await adapter.complete(_video_request(_b64(32)))
+
+        assert client.files_upload_calls == []
+        assert client.files_delete_calls == []
+        parts = client.generate_calls[0]["contents"][0].parts
+        assert parts[1].inline_data.mime_type == "video/mp4"
+        assert parts[1].inline_data.data == b"x" * 32
+
+    async def test_files_api_disabled_keeps_large_media_inline(self):
+        from provider_fixtures import gemini_response_fixture
+        from subagent_mcp.schema import CapabilityFlags
+
+        client = FakeGeminiClient(generate_result=gemini_response_fixture())
+        adapter = GeminiAdapter(
+            base_url="https://generativelanguage.googleapis.com",
+            api_key="gemin-test-key",
+            client=client,
+            capabilities=CapabilityFlags(video=True, files_api=False),
+        )
+        adapter.files_api_min_bytes = 16
+
+        await adapter.complete(_video_request(_b64(32)))
+
+        assert client.files_upload_calls == []
+        parts = client.generate_calls[0]["contents"][0].parts
+        assert parts[1].inline_data.data == b"x" * 32
+
+    async def test_cleanup_runs_when_inference_fails(self):
+        client = FakeGeminiClient(generate_error=RuntimeError("boom"))
+        adapter = GeminiAdapter(
+            base_url="https://generativelanguage.googleapis.com",
+            api_key="gemin-test-key",
+            client=client,
+        )
+        adapter.files_api_min_bytes = 16
+
+        from subagent_mcp.providers.errors import ProviderRequestError
+
+        with pytest.raises(ProviderRequestError):
+            await adapter.complete(_video_request(_b64(32)))
+
+        assert len(client.files_upload_calls) == 1
+        assert client.files_delete_calls == ["files/1"]
+
+    async def test_failed_remote_state_raises_and_cleans_up(self):
+        client = FakeGeminiClient(files_states=["FAILED"])
+        adapter = GeminiAdapter(
+            base_url="https://generativelanguage.googleapis.com",
+            api_key="gemin-test-key",
+            client=client,
+        )
+        adapter.files_api_min_bytes = 16
+
+        with pytest.raises(ProviderError, match="processing failed"):
+            await adapter.complete(_video_request(_b64(32)))
+
+        assert client.files_delete_calls == ["files/1"]
