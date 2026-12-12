@@ -295,3 +295,34 @@ async def test_cancellation_over_http_settles_registry(tmp_path):
             assert adapter.aborted
     finally:
         await manager.stop()
+
+
+async def test_listener_leaves_process_signal_handlers_alone(tmp_path):
+    """SP-06 regression: stop/rebind must not clobber the daemon's SIGTERM handler.
+
+    Uvicorn's ``capture_signals`` restores the handlers that existed before
+    ``serve()``; without the override, every listener stop would reinstall the
+    default SIGTERM action and kill the daemon without a graceful shutdown.
+    """
+    import signal
+
+    _, _, orchestrator = build_mock_environment(tmp_path)
+    manager = _listener(orchestrator)
+
+    def sentinel(signum, frame):  # pragma: no cover - never invoked
+        pass
+
+    original = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, sentinel)
+    try:
+        await manager.start(ListenerSettings(port=0))
+        assert signal.getsignal(signal.SIGTERM) is sentinel
+        await manager.stop()
+        assert signal.getsignal(signal.SIGTERM) is sentinel
+        await manager.start(ListenerSettings(port=0))
+        await manager.rebind(ListenerSettings(port=0))
+        assert signal.getsignal(signal.SIGTERM) is sentinel
+        await manager.stop()
+        assert signal.getsignal(signal.SIGTERM) is sentinel
+    finally:
+        signal.signal(signal.SIGTERM, original)

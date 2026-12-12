@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import base64 as b64
+import logging
 import mimetypes
 import time
 import uuid
@@ -70,6 +71,8 @@ from .files import AttachmentResolver, FilePipelinePolicy
 from .mimerouter import MIMERouter, RoutedBatch
 from .registry import RequestRegistry
 from .store import ProfileStore
+
+logger = logging.getLogger(__name__)
 
 #: Adapter factory seam: ``(profile) -> adapter``. Tests inject mocks here;
 #: the default path builds (and caches) real adapters through the pool.
@@ -118,6 +121,9 @@ class QueryOrchestrator:
         self._downloader = downloader
         self._default_profile_id = default_profile_id
         self._semaphores: dict[str, asyncio.Semaphore] = {}
+        # An explicitly injected sink (tests, embedding) is never rebuilt by
+        # reload_file_io(); a lazily built one follows state.json.
+        self._sink_overridden = sink is not None
 
     # -- public surface ---------------------------------------------------------
 
@@ -125,6 +131,41 @@ class QueryOrchestrator:
     def registry(self) -> RequestRegistry:
         """The lifecycle registry (SP-06 subscribes to it for SSE telemetry)."""
         return self._registry
+
+    @property
+    def default_profile_id(self) -> str | None:
+        """Profile pinned by ``--stdio --profile`` / ``build_runtime`` (or ``None``)."""
+        return self._default_profile_id
+
+    # -- hot reload (SP-06 admin API) ----------------------------------------------
+
+    async def reload_profile(
+        self, profile_id: str, *, previous: ProfileConfig | None = None
+    ) -> int:
+        """Drop cached state for *profile_id* after its config changed.
+
+        Profiles are re-read from the store for every query, so the only
+        caches are the per-profile semaphore (``max_concurrency`` may have
+        changed) and the adapter pool (the upstream client is keyed by
+        connection + API key). Pass the *previous* profile snapshot so the
+        pool can close clients built for the old connection; returns how many
+        pooled adapters were evicted.
+
+        In-flight queries keep their reference to an evicted adapter and are
+        unaffected; new queries build a fresh adapter.
+        """
+        self._semaphores.pop(profile_id, None)
+        if previous is None or self._pool is None:
+            return 0
+        evicted = await self._pool.evict(previous)
+        if evicted:
+            logger.info("hot reload: evicted %d pooled adapter(s) for %r", evicted, profile_id)
+        return evicted
+
+    async def reload_file_io(self) -> None:
+        """Rebuild the artifact sink from ``state.json`` (File-I/O policy edit)."""
+        if not self._sink_overridden:
+            self._sink = None
 
     async def get_sink(self) -> ArtifactSink:
         """The artifact sink, lazily built from the store's file-I/O policy."""

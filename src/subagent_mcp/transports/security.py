@@ -116,7 +116,8 @@ class BearerAuthMiddleware:
 
     * the allowlist applies to every HTTP request;
     * the token applies to *protected_paths* (default ``/mcp``) and only when
-      a token is configured;
+      a token is configured; *open_paths* carves unauthenticated exceptions
+      out of that set (SP-06's admin API keeps ``/health`` open for discovery);
     * non-HTTP scopes (lifespan) pass straight through.
     """
 
@@ -127,11 +128,13 @@ class BearerAuthMiddleware:
         token: str | None = None,
         allowed_networks: Sequence[ipaddress._BaseNetwork] = (),
         protected_paths: Sequence[str] = DEFAULT_PROTECTED_PATHS,
+        open_paths: Sequence[str] = (),
     ) -> None:
         self.app = app
         self.token = token or None
         self.allowed_networks = tuple(allowed_networks)
         self.protected_paths = tuple(protected_paths)
+        self.open_paths = tuple(open_paths)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -144,7 +147,12 @@ class BearerAuthMiddleware:
             await _reject(send, 403, "Client address is not in the configured IP allowlist.")
             return
 
-        if self.token and _path_is_protected(scope.get("path", ""), self.protected_paths):
+        path = scope.get("path", "")
+        if (
+            self.token
+            and _path_is_protected(path, self.protected_paths)
+            and not _path_is_protected(path, self.open_paths)
+        ):
             header = _header(scope, b"authorization") or ""
             scheme, _, credentials = header.partition(" ")
             if scheme.lower() != "bearer" or not hmac.compare_digest(

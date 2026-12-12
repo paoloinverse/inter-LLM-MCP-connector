@@ -12,7 +12,7 @@ Design notes
   exits, so every (re)bind builds a fresh manager and Starlette app around the
   same low-level ``Server`` (whose handlers are stateless).
 * Uvicorn installs process-wide signal handlers in ``serve()``; the daemon
-  owns signal handling, so :class:`_QuietUvicornServer` disables them.
+  owns signal handling, so :class:`QuietUvicornServer` disables them.
 * Port ``0`` is supported (the OS picks a port); ``status().port`` reports the
   actual bound port, which keeps tests and ephemeral daemons simple.
 * Security (spec 6.2) is enforced by :class:`BearerAuthMiddleware`: a
@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 import uvicorn
@@ -134,11 +134,27 @@ class _MCPEndpoint:
         await self._session_manager.handle_request(scope, receive, send)
 
 
-class _QuietUvicornServer(uvicorn.Server):
-    """Uvicorn server that leaves process signals to the daemon (SP-05)."""
+class QuietUvicornServer(uvicorn.Server):
+    """Uvicorn server that leaves process signals to the daemon.
+
+    Shared by the MCP listener (SP-05) and the Admin API server (SP-06).
+    """
 
     def install_signal_handlers(self) -> None:  # pragma: no cover - trivial
         pass
+
+    @contextlib.contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        """Never install, restore or re-raise process signals.
+
+        Uvicorn's default implementation swaps ``SIGINT``/``SIGTERM`` for
+        ``handle_exit`` and restores whatever handlers existed before
+        ``serve()`` - which clobbers the daemon's own asyncio handlers every
+        time the listener is stopped or rebound at runtime (SP-06's admin
+        API does that routinely), turning a graceful shutdown into SIGTERM's
+        default kill.
+        """
+        yield
 
     async def startup(self, sockets: list[Any] | None = None) -> None:
         # Uvicorn calls sys.exit() on a bind/lifespan failure. Inside a task a
@@ -173,7 +189,7 @@ class ListenerManager:
         self._startup_timeout = startup_timeout
         self._shutdown_timeout = shutdown_timeout
         self._settings: ListenerSettings | None = None
-        self._uvicorn: _QuietUvicornServer | None = None
+        self._uvicorn: QuietUvicornServer | None = None
         self._task: asyncio.Task[None] | None = None
         self._session_manager: StreamableHTTPSessionManager | None = None
         self._bound_port: int | None = None
@@ -343,7 +359,7 @@ class ListenerManager:
             access_log=False,
             timeout_graceful_shutdown=self._shutdown_timeout,
         )
-        uv = _QuietUvicornServer(config)
+        uv = QuietUvicornServer(config)
         task = asyncio.create_task(uv.serve(), name="subagent-mcp-http-listener")
         try:
             await self._wait_started(uv, task, settings)
@@ -359,7 +375,7 @@ class ListenerManager:
         logger.info("MCP HTTP listener on %s", self.status().url)
 
     async def _wait_started(
-        self, uv: _QuietUvicornServer, task: asyncio.Task[None], settings: ListenerSettings
+        self, uv: QuietUvicornServer, task: asyncio.Task[None], settings: ListenerSettings
     ) -> None:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._startup_timeout
@@ -408,7 +424,7 @@ class ListenerManager:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
-    async def _force_stop(self, uv: _QuietUvicornServer, task: asyncio.Task[None]) -> None:
+    async def _force_stop(self, uv: QuietUvicornServer, task: asyncio.Task[None]) -> None:
         uv.should_exit = True
         uv.force_exit = True
         if not task.done():
@@ -416,7 +432,7 @@ class ListenerManager:
         await asyncio.gather(task, return_exceptions=True)
 
     @staticmethod
-    def _actual_port(uv: _QuietUvicornServer) -> int | None:
+    def _actual_port(uv: QuietUvicornServer) -> int | None:
         try:
             return int(uv.servers[0].sockets[0].getsockname()[1])
         except (AttributeError, IndexError, OSError, TypeError):

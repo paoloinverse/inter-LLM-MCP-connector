@@ -8,6 +8,47 @@ a touch of every dependent sub-plan.
 ## [Unreleased]
 
 ### Added
+- SP-06: Admin Control API and live telemetry (spec §8 intro, §9 Phase 3;
+  plans/SP-06) — kernel schema untouched, contract stays v1:
+  * `core.events` — in-process `EventBus` with monotonically numbered events
+    (`query_started|completed|failed|cancelled`, `profile_changed`,
+    `listener_changed`, additive `file_io_changed`), bounded per-subscriber
+    queues with an explicit `DropPolicy` (`drop_oldest` / `drop_newest`) and
+    per-subscription drop counters, a bounded history ring for
+    `Last-Event-ID` replay, and `attach_registry()` to bridge SP-04's
+    `RequestRegistry` lifecycle into the bus. Ordering guarantees documented.
+  * `transports.admin.AdminAPI` — the localhost-only control surface the GUI
+    (SP-07) drives: `GET /status` (version, listener, profile/query counts),
+    `/interfaces`, profile CRUD + `PUT /profiles/{id}/api-key` + `activate` +
+    `models` + bundle `import`/`export`, `/state` + `/file-io` policy, listener
+    `start|stop|rebind|restart|regenerate-token`, `/queries` (list/detail/
+    cancel) and `GET /events` (SSE with heartbeats, `types=` filter,
+    `Last-Event-ID` replay and `dropped` notices). Errors map the core error
+    family to stable JSON status/codes; optional bearer token
+    (`--admin-token`) protects everything but `/health`.
+  * `transports.admin.AdminServer` / `AdminSettings` — programmatic Uvicorn
+    wrapper shared with the daemon; `AdminSettings` refuses any non-loopback
+    bind, so the admin surface can never be reached from the network.
+  * `QueryOrchestrator.reload_profile()` / `reload_file_io()` and
+    `AdapterPool.evict()` — hot reload drops the pooled upstream client (old
+    connection/API key) and the per-profile semaphore; profiles are re-read
+    per query, so edits apply without a daemon restart. The artifact sink is
+    rebuilt from `state.json` after a File-I/O edit.
+  * `transports.security.BearerAuthMiddleware(open_paths=…)` — unauthenticated
+    carve-outs (the admin `/health` probe); SP-05 behavior unchanged.
+  * `ServerRuntime.bus` — `build_runtime()` wires the bus to the registry so
+    telemetry exists before the admin API starts; `aclose()` closes
+    subscriptions.
+  * `subagent-mcp --daemon` gains `--admin-port` (default 8766, `0` =
+    ephemeral), `--admin-token` / `$SUBAGENT_MCP_ADMIN_TOKEN` and
+    `--no-admin`; the banner prints the Admin API URL and auth mode. A busy
+    admin port is reported without taking the MCP listener down.
+  * Tests: event-bus ordering/drop policies/replay/close, admin API CRUD +
+    hot reload (profile/model/semaphore/sink), listener control against the
+    real `ListenerManager` with an MCP client (token regeneration keeps the
+    live port), query listing + cancel, SSE lifecycle under 8 concurrent
+    queries, `Last-Event-ID` replay, type filter, keep-alive pings, admin
+    token enforcement, loopback-only bind validation and import/export.
 - SP-05: transports, binding security and the unified CLI (spec §6.2, §6.3, §9
   Phase 3; plans/SP-05) — kernel schema untouched, contract stays v1:
   * `transports.http.ListenerManager` — programmatic, idempotent

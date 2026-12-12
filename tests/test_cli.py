@@ -226,3 +226,45 @@ def test_stdio_proxy_unreachable_returns_1(tmp_path, monkeypatch, capsys):
         ]
     ) == 1
     assert "No subagent-mcp daemon" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# SP-06 admin API flags
+# ---------------------------------------------------------------------------
+
+
+def test_parser_accepts_admin_flags():
+    args = cli.build_parser().parse_args(
+        ["--daemon", "--admin-port", "0", "--admin-token", "adm", "--no-admin"]
+    )
+    assert args.admin_port == 0
+    assert args.admin_token == "adm"
+    assert args.no_admin is True
+    defaults = cli.build_parser().parse_args(["--daemon"])
+    assert defaults.admin_port == 8766
+    assert defaults.admin_token is None
+    assert defaults.no_admin is False
+
+
+def test_daemon_banner_prints_admin_endpoint(capsys):
+    from subagent_mcp.transports.admin import AdminStatus
+    from subagent_mcp.transports.http import ListenerStatus
+
+    status = ListenerStatus(
+        running=True,
+        host="127.0.0.1",
+        port=8765,
+        url="http://127.0.0.1:8765/mcp",
+        auth_required=False,
+    )
+    admin = AdminStatus(
+        running=True,
+        host="127.0.0.1",
+        port=8766,
+        url="http://127.0.0.1:8766",
+        auth_required=True,
+    )
+    cli._print_daemon_banner(status, None, admin)
+    out = capsys.readouterr().out
+    assert "Admin API: http://127.0.0.1:8766" in out
+    assert "Admin auth: bearer token required" in out

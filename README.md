@@ -69,6 +69,28 @@ HTTP clients connect to `http://127.0.0.1:8765/mcp` (add
 TLS is never terminated in-app: put a TLS-terminating reverse proxy in front of any
 non-loopback bind.
 
+### Admin API (localhost control plane)
+
+`--daemon` also serves a **localhost-only** Admin API on `127.0.0.1:8766`
+(`--admin-port`, `0` = ephemeral; `--no-admin` disables it). It is what the GUI
+(SP-07) and headless tooling drive: status, profile CRUD + hot reload, listener
+start/stop/rebind/token regeneration, File-I/O policy, query listing/cancel and
+an SSE telemetry stream. Optional `--admin-token` (or
+`$SUBAGENT_MCP_ADMIN_TOKEN`) adds bearer auth; `/health` stays open.
+
+```bash
+curl -s http://127.0.0.1:8766/status
+curl -s http://127.0.0.1:8766/profiles
+curl -s -X POST http://127.0.0.1:8766/profiles/my-profile/activate
+curl -s -X POST http://127.0.0.1:8766/listener/rebind \
+     -H 'content-type: application/json' -d '{"host":"127.0.0.1","port":8765}'
+curl -sN http://127.0.0.1:8766/events            # query_*, profile_changed, ...
+```
+
+SSE events carry an `id:` (usable as `Last-Event-ID` to replay from the bus
+history), an `event:` name and a JSON `data:` payload; slow consumers get a
+bounded queue and are told how many events were dropped.
+
 ## License
 
 Apache-2.0 — see `LICENSE`.

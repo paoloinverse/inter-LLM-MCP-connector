@@ -42,6 +42,7 @@ from ..core.errors import SecretStoreError, StdioTransportError, SubAgentMCPErro
 from ..core.secrets import MemorySecretStore, SecretStore, create_secret_store
 from ..core.store import ProfileStore
 from ..schema import TransportKind
+from .admin import DEFAULT_ADMIN_PORT, AdminAPI, AdminServer, AdminSettings, AdminStatus
 from .http import (
     DEFAULT_HTTP_HOST,
     DEFAULT_HTTP_PORT,
@@ -126,6 +127,30 @@ def build_parser() -> argparse.ArgumentParser:
         default="warning",
         choices=["critical", "error", "warning", "info", "debug"],
         help="Uvicorn log level (default warning).",
+    )
+
+    admin = parser.add_argument_group("Admin API (--daemon)")
+    admin.add_argument(
+        "--admin-port",
+        type=int,
+        default=DEFAULT_ADMIN_PORT,
+        help=(
+            f"Loopback Admin API port (default {DEFAULT_ADMIN_PORT}; 0 = ephemeral; "
+            "the GUI and CLI tooling use it)."
+        ),
+    )
+    admin.add_argument(
+        "--admin-token",
+        default=None,
+        help=(
+            "Optional bearer token for the Admin API (defense in depth). "
+            "Falls back to $SUBAGENT_MCP_ADMIN_TOKEN."
+        ),
+    )
+    admin.add_argument(
+        "--no-admin",
+        action="store_true",
+        help="Do not start the localhost Admin API (MCP listener only).",
     )
 
     stdio = parser.add_argument_group("STDIO shim (--stdio)")
@@ -267,30 +292,63 @@ async def _run_daemon(args: argparse.Namespace) -> int:
         settings = settings.model_copy(update={"auth_token": generated})
 
     runtime = build_runtime(args.config_dir)
+    admin_server: AdminServer | None = None
+    admin_status: AdminStatus | None = None
+    stop = asyncio.Event()
+    # Install before any listener starts: uvicorn never touches process signals
+    # (QuietUvicornServer), so the daemon's handler is the only one in play.
+    _install_signal_handlers(stop)
     try:
         server = build_mcp_server(runtime.orchestrator, transport=TransportKind.HTTP)
         manager = ListenerManager(server, log_level=args.log_level)
         status = await manager.start(settings)
-        _print_daemon_banner(status, generated)
+        if not args.no_admin:
+            admin_token = args.admin_token or os.environ.get("SUBAGENT_MCP_ADMIN_TOKEN")
+            api = AdminAPI(runtime, listener=manager, admin_token=admin_token)
+            admin_server = AdminServer(
+                api.build_app(),
+                settings=AdminSettings(port=args.admin_port),
+                log_level=args.log_level,
+            )
+            try:
+                admin_status = await admin_server.start()
+            except SubAgentMCPError as exc:
+                # The MCP listener is the daemon's primary job: a busy admin
+                # port is reported, not fatal.
+                print(f"WARNING: Admin API did not start: {exc}", file=sys.stderr)
+                admin_server = None
+            else:
+                api.admin_url = admin_status.url
+        _print_daemon_banner(status, generated, admin_status)
 
-        stop = asyncio.Event()
-        _install_signal_handlers(stop)
         try:
             await stop.wait()
         finally:
+            if admin_server is not None:
+                await admin_server.stop()
             await manager.stop()
     finally:
         await runtime.aclose()
     return 0
 
 
-def _print_daemon_banner(status: ListenerStatus, generated_token: str | None) -> None:
+def _print_daemon_banner(
+    status: ListenerStatus,
+    generated_token: str | None,
+    admin_status: AdminStatus | None = None,
+) -> None:
     print(f"subagent-mcp {__version__} daemon")
     print(f"MCP endpoint: {status.url}")
     if status.url:
         print(f"Health check: {health_url(status.url)}")
     auth = "bearer token required" if status.auth_required else "none (loopback only)"
     print(f"Auth: {auth}")
+    if admin_status is not None and admin_status.url:
+        print(f"Admin API: {admin_status.url}")
+        admin_auth = (
+            "bearer token required" if admin_status.auth_required else "none (loopback only)"
+        )
+        print(f"Admin auth: {admin_auth}")
     if status.allowed_ips:
         print(f"IP allowlist: {', '.join(status.allowed_ips)}")
     if generated_token:

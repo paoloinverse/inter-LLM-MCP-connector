@@ -13,6 +13,7 @@ persistent HTTP client pool is reused across queries (spec section 6.1);
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 from collections.abc import Mapping
 
@@ -128,6 +129,28 @@ class AdapterPool:
     def keys(self):
         """Cache keys (fingerprints - safe to log; never contain the API key)."""
         return tuple(self._adapters.keys())
+
+    async def evict(self, profile: ProfileConfig) -> int:
+        """Close and drop adapters built for *profile*'s connection.
+
+        Matching ignores the API-key digest so a rotated key also evicts the
+        old client; the admin API (SP-06) passes the *previous* profile
+        snapshot after an edit, which covers base_url/timeout/provider changes
+        too. Returns the number of adapters evicted.
+        """
+        provider = str(profile.provider)
+        base_url = profile.connection.base_url
+        timeout = float(profile.connection.timeout_sec)
+        matched = [
+            fp
+            for fp in self._adapters
+            if fp[0] == provider and fp[1] == base_url and fp[2] == timeout
+        ]
+        adapters = [self._adapters.pop(fp) for fp in matched]
+        for adapter in adapters:
+            with contextlib.suppress(Exception):  # shutdown must never raise
+                await adapter.aclose()
+        return len(adapters)
 
     async def aclose_all(self) -> None:
         """Close and drop every cached adapter."""
