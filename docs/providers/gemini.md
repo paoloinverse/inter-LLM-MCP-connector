@@ -32,6 +32,10 @@ path is the same.
 | `thinking_budget` | Explicit token budget (`ThinkingConfig.thinking_budget`). |
 | `reasoning_effort` | Maps `low` / `medium` / `high` to `ThinkingLevel.LOW` / `MEDIUM` / `HIGH`. |
 
+Token accounting: `usage.input_tokens` comes from `prompt_token_count`,
+`usage.output_tokens` from `candidates_token_count` and `usage.thinking_tokens`
+from `thoughts_token_count`.
+
 Without `include_thinking` the model still reasons internally; you just do not
 receive the trace. Thinking controls are only sent when one of the three
 fields is set, so profiles that never think keep the provider defaults.
@@ -43,7 +47,7 @@ fields is set, so profiles that never think keep the provider defaults.
 | `max_tokens` | Mapped to `GenerateContentConfig.max_output_tokens`. |
 | `temperature`, `top_p`, `top_k`, penalties, `seed`, `stop` | Supported. |
 | `response_format` | `json_object` sets `response_mime_type=application/json`; `json_schema` is downgraded with a warning (kernel v1 carries no schema payload). |
-| Timeout | The profile's `connection.timeout_sec` is ceiled to an integer for `HttpOptions.timeout`. |
+| Timeout | The profile's `connection.timeout_sec` is multiplied by 1000 for `HttpOptions.timeout`, which the SDK takes in **milliseconds**; values below 10 s are raised to 10 s because the API rejects shorter deadlines. |
 
 ## 4. Multimodal and the Files API
 

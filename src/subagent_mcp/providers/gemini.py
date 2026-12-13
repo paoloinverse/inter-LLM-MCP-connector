@@ -9,10 +9,13 @@ by introspection before coding):
 * thinking: ``types.ThinkingConfig(include_thoughts, thinking_budget,
   thinking_level)`` with ``ThinkingLevel`` MINIMAL/LOW/MEDIUM/HIGH/XHIGH;
   reasoning traces arrive as ``Part.thought == True``,
-* token accounting: ``usage_metadata.thoughts_token_count`` feeds
-  ``Usage.thinking_tokens``,
+* token accounting: ``usage_metadata.candidates_token_count`` feeds
+  ``Usage.output_tokens`` (``prompt_token_count`` input, ``thoughts_token_count``
+  thinking),
 * ``max_tokens`` maps to ``GenerateContentConfig.max_output_tokens``
-  (``HttpOptions.timeout`` is ``Optional[int]`` - the profile timeout is ceiled),
+  (``HttpOptions.timeout`` is ``Optional[int]`` in **milliseconds**, so the
+  profile timeout in seconds is multiplied by 1000 - the API rejects any
+  deadline below 10 s),
 * Files API: ``upload_file()`` / ``get_file()`` / ``delete_file()`` are thin
   SDK wrappers; SP-03's ``providers.gemini_files.GeminiFileLifecycle``
   orchestrates upload -> poll-ACTIVE -> infer -> cleanup on top of them
@@ -91,7 +94,10 @@ class GeminiAdapter(BaseProviderAdapter):
         return genai.Client(
             api_key=self.api_key,
             http_options=gt.HttpOptions(
-                timeout=max(1, math.ceil(self.timeout_sec)),
+                # HttpOptions.timeout is in MILLISECONDS (google-genai 3.x);
+                # passing seconds made every call a 300 ms deadline, which the
+                # API rejects ("deadline 1s is too short", minimum 10 s).
+                timeout=max(10_000, math.ceil(self.timeout_sec * 1000)),
                 base_url=self.base_url,
             ),
         )
@@ -316,9 +322,15 @@ class GeminiAdapter(BaseProviderAdapter):
         usage = Usage()
         metadata = getattr(response, "usage_metadata", None)
         if metadata is not None:
+            # The real field is ``candidates_token_count`` (google-genai 3.x);
+            # ``response_token_count`` never exists, so reading it reported
+            # output_tokens=0 for every live Gemini call.
+            output_tokens = getattr(metadata, "candidates_token_count", None)
+            if output_tokens is None:  # tolerated older/renamed field
+                output_tokens = getattr(metadata, "response_token_count", 0)
             usage = Usage(
                 input_tokens=int(getattr(metadata, "prompt_token_count", 0) or 0),
-                output_tokens=int(getattr(metadata, "response_token_count", 0) or 0),
+                output_tokens=int(output_tokens or 0),
                 thinking_tokens=int(getattr(metadata, "thoughts_token_count", 0) or 0),
             )
         model_used = getattr(response, "model_version", None)

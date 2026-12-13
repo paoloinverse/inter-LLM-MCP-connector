@@ -307,3 +307,30 @@ class TestDiscoveryHealthAndErrors:
         )
         assert isinstance(adapter.client, genai.Client)
         await adapter.aclose()
+
+    async def test_client_timeout_is_milliseconds(self):
+        """HttpOptions.timeout is milliseconds: 300 s must reach the SDK as 300000.
+
+        Regression: passing seconds produced a 300 ms deadline, which the API
+        rejects ("Manually set deadline 1s is too short", minimum 10 s).
+        """
+        adapter = GeminiAdapter(
+            base_url="https://generativelanguage.googleapis.com",
+            api_key="gsk-test",
+            timeout_sec=45,
+        )
+        try:
+            assert adapter.client._api_client._http_options.timeout == 45_000
+        finally:
+            await adapter.aclose()
+
+    async def test_client_timeout_floor_is_ten_seconds(self):
+        adapter = GeminiAdapter(
+            base_url="https://generativelanguage.googleapis.com",
+            api_key="gsk-test",
+            timeout_sec=2,
+        )
+        try:
+            assert adapter.client._api_client._http_options.timeout == 10_000
+        finally:
+            await adapter.aclose()

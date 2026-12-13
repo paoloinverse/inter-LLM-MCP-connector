@@ -448,7 +448,8 @@ def gemini_response_fixture(
         ]
     usage = SimpleNamespace(
         prompt_token_count=prompt_tokens,
-        response_token_count=response_tokens,
+        # Real google-genai field name; mirrors the live API payload.
+        candidates_token_count=response_tokens,
         thoughts_token_count=thoughts_tokens,
     )
     return SimpleNamespace(
