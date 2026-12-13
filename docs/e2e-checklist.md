@@ -25,7 +25,7 @@ Two layers of evidence:
 | Python | 3.13.12 |
 | mcp SDK | 2.3.0 |
 | PySide6 | 6.12.1 |
-| Result | Automated E2E + packaging smoke pass. Claude Desktop and Cursor desktop apps are **not installable in this headless environment** (no display, no app packages); the identical STDIO wire path was validated with the official MCP SDK client (`mcp.Client` over `StdioServerParameters`) in proxy and standalone modes. Real-provider smoke tests were skipped (no keys supplied). |
+| Result | Automated E2E + packaging smoke pass. Claude Desktop and Cursor desktop apps are **not installable in this headless environment** (no display, no app packages), and the project owner has no Claude/ChatGPT subscription, so sections 2 and 3 stay unticked by design: they are optional manual checks for anyone who has the apps. The identical STDIO wire path is validated with the official MCP SDK client (`mcp.Client` over `StdioServerParameters`) in proxy and standalone modes. Real-provider smoke tests pass against DeepSeek and Gemini (section 5). |
 
 ## 2. Claude Desktop (STDIO)
 
@@ -170,6 +170,6 @@ token count is `candidates_token_count` (it always reported 0).
 
 | Criterion (plans/SP-08) | Status |
 | :-- | :-- |
-| E2E checklist passes on at least one OS | **Linux** - automated E2E + packaging smoke; desktop-app steps pending a machine with Claude Desktop/Cursor |
+| E2E checklist passes on at least one OS | **Linux** - automated E2E, packaging smoke and live DeepSeek/Gemini queries; desktop-app sections 2-3 are optional and unticked (no subscription, headless host) |
 | `pip install .` -> `--daemon`, `--stdio`, `--gui` work | Wheel installed in a fresh venv with `[gui,extract]`; all three entry points smoke-tested |
 | Docs take a new user install -> first query -> GUI in <10 min | README quickstart (GUI-first and headless paths) |
