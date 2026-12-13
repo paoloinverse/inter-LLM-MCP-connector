@@ -20,11 +20,12 @@ Two layers of evidence:
 
 | Field | Value |
 | :-- | :-- |
-| Date | 2026-12-12 |
+| Date | 2026-12-12, re-run 2026-12-13 |
 | OS | **Linux** (headless sandbox, `QT_QPA_PLATFORM=offscreen`) |
 | Python | 3.13.12 |
 | mcp SDK | 2.3.0 |
 | PySide6 | 6.12.1 |
+| Suite | 575 passed, 9 skipped (4x2 opt-in smoke + 1 environment-dependent), 1 warning; ruff clean. Same suite green in CI on 3.11, 3.12 and 3.13. |
 | Result | Automated E2E + packaging smoke pass. Claude Desktop and Cursor desktop apps are **not installable in this headless environment** (no display, no app packages), and the project owner has no Claude/ChatGPT subscription, so sections 2 and 3 stay unticked by design: they are optional manual checks for anyone who has the apps. The identical STDIO wire path is validated with the official MCP SDK client (`mcp.Client` over `StdioServerParameters`) in proxy and standalone modes. Real-provider smoke tests pass against DeepSeek and Gemini (section 5). |
 
 ## 2. Claude Desktop (STDIO)
