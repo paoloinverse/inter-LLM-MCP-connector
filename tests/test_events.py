@@ -220,6 +220,20 @@ def test_query_event_data_snapshots_usage():
     assert payload["transport"] is None
 
 
+def test_query_event_data_carries_elapsed_ms():
+    """The GUI renders latency straight from the event; it needs elapsed_ms."""
+    registry = RequestRegistry()
+    record = registry.register("abc", profile_id="work")
+    record.started_at = 100.0
+    record.ended_at = 100.5
+    record.status = RequestStatus.COMPLETED
+    record.latency_ms = 480.0
+    payload = query_event_data(record)
+    assert payload["elapsed_ms"] == 500.0
+    assert payload["latency_ms"] == 480.0
+    assert payload["has_detail"] is False
+
+
 # ---------------------------------------------------------------------------
 # runtime wiring
 # ---------------------------------------------------------------------------

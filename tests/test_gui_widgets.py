@@ -13,6 +13,7 @@ pytest.importorskip("pytestqt")
 from gui_fixtures import admin_server  # noqa: E402
 from subagent_mcp.core.errors import QueryCancelledError  # noqa: E402
 from subagent_mcp.gui.client import AdminClient  # noqa: E402
+from subagent_mcp.gui.format import format_elapsed, record_elapsed  # noqa: E402
 from subagent_mcp.gui.main_window import MainWindow  # noqa: E402
 from subagent_mcp.gui.workers import ApiService  # noqa: E402
 
@@ -243,6 +244,14 @@ def test_inspector_renders_truncation_and_errors(window):
     assert "a.png (image/png, 12 bytes)" in tab.files_view.toPlainText()
     assert "top_k dropped" in tab.warnings_view.toPlainText()
     assert "truncated" in tab.warnings_view.toPlainText()
+
+
+def test_settled_row_latency_from_sse_payload():
+    """SSE events carried no elapsed_ms, so settled rows read 0.0s."""
+    settled = {"status": "completed", "latency_ms": 812.0}
+    assert format_elapsed(record_elapsed(settled, now=time.time())) == "0.8s"
+    assert record_elapsed({"status": "completed", "elapsed_ms": 1500.0}, 0.0) == 1500.0
+    assert record_elapsed({"status": "completed"}, 0.0) == 0.0
 
 
 def test_close_shuts_the_workers_down(qtbot, window):

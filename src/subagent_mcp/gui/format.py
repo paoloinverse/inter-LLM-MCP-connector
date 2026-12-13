@@ -64,9 +64,13 @@ def elapsed_now(record: dict[str, Any], now: float) -> float:
 
 
 def record_elapsed(record: dict[str, Any], now: float) -> float:
-    """Settled rows use the server's elapsed_ms; active rows tick locally."""
+    """Settled rows use the server's elapsed_ms; active rows tick locally.
+
+    ``latency_ms`` is the provider round-trip; it is the fallback for payloads
+    that predate ``elapsed_ms`` on the SSE event (older daemons, fixtures).
+    """
     if record.get("status") in SETTLED:
-        return float(record.get("elapsed_ms") or 0.0)
+        return float(record.get("elapsed_ms") or record.get("latency_ms") or 0.0)
     return elapsed_now(record, now)
 
 

@@ -334,7 +334,14 @@ _REGISTRY_EVENT_TYPES: dict[RequestEventKind, EventType] = {
 
 
 def query_event_data(record: RequestRecord) -> dict[str, Any]:
-    """Snapshot a mutable registry record into a JSON-safe event payload."""
+    """Snapshot a mutable registry record into a JSON-safe event payload.
+
+    Kept in sync with ``transports.admin.record_payload``: the GUI renders the
+    activity table straight from these events, so ``elapsed_ms`` has to be here
+    - without it a settled row showed ``0.0s`` until the next ``/queries``
+    refetch.
+    """
+    ended = record.ended_at if record.ended_at is not None else time.time()
     return {
         "request_id": record.request_id,
         "profile_id": record.profile_id,
@@ -342,10 +349,12 @@ def query_event_data(record: RequestRecord) -> dict[str, Any]:
         "status": str(record.status),
         "started_at": record.started_at,
         "ended_at": record.ended_at,
+        "elapsed_ms": max(0.0, (ended - record.started_at) * 1000.0),
         "latency_ms": record.latency_ms,
         "model_used": record.model_used,
         "usage": record.usage.model_dump() if record.usage is not None else None,
         "error": record.error,
+        "has_detail": record.detail is not None,
     }
 
 
