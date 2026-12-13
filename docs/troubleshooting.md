@@ -179,3 +179,25 @@ pytest -q tests/test_e2e_daemon.py
 
 For real providers, set `SUBAGENT_MCP_SMOKE=1` and the provider key(s); see
 [the E2E checklist](e2e-checklist.md#real-provider-smoke-tests).
+
+### Reporting a problem from real use
+
+Grab these five things - they answer almost every question without a back-and-forth:
+
+```bash
+subagent-mcp --version                       # which build is running
+python -c "import subagent_mcp; print(subagent_mcp.__file__)"   # checkout or installed wheel?
+tail -n 80 ~/.local/state/subagent-mcp/log/gui-daemon.log        # daemon spawned by the GUI
+curl -s http://127.0.0.1:8766/queries?limit=5 | python -m json.tool
+curl -s http://127.0.0.1:8766/queries/<request_id> | python -m json.tool   # full transcript + warnings
+```
+
+A daemon started by hand with `--daemon` logs to its own stdout/stderr, so redirect
+it (`subagent-mcp --daemon 2> daemon.log`) if you want the same file.
+
+The same detail is in the GUI: **Live Activity** → click the row → the inspector
+shows parameters, response, thinking, warnings and saved files. Request ids are
+stable, so a row id from the table is enough to pull its transcript from the API.
+
+Keys are never in logs or in `/queries` payloads; if you need to share a profile,
+`subagent-mcp config profiles export` omits key material by design.
