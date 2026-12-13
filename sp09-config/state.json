@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "active_profile_id": "deepseek-live",
+  "file_io": {
+    "output_dir": null,
+    "allowed_read_dirs": [],
+    "max_inline_base64_bytes": 4194304
+  }
+}
