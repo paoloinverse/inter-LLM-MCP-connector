@@ -111,12 +111,17 @@ does not pull PySide6) and runs `ruff check .` plus `pytest`. GUI tests run with
 libraries (`libegl1`, `libgl1`, `libfontconfig1`, `libxkbcommon0`, `libdbus-1-3`).
 A second job builds the wheel and installs it in a clean venv.
 
-**It is parked at `pending-ci/ci.yml`**, outside the repository: the repository's
-PAT lacks GitHub's `workflow` scope, so a push containing
-`.github/workflows/ci.yml` is rejected. Copy it back with a workflow-scoped
-token:
+The workflow lives at `.github/workflows/ci.yml`. It runs on every pull request
+and on pushes to `main`; a branch push alone does not start a run (the `push`
+trigger is scoped to `main`), so open a PR to exercise it.
+
+Note: pushing a workflow file requires a token with GitHub's `workflow` scope,
+otherwise the push is rejected with `refusing to allow a Personal Access Token
+to create or update workflow`.
+
+Run the same checks locally with:
 
 ```bash
-mkdir -p .github/workflows && cp pending-ci/ci.yml .github/workflows/ci.yml
-git add .github/workflows/ci.yml && git commit -m "ci: workflow"
+pip install -e ".[dev,gui]"
+QT_QPA_PLATFORM=offscreen ruff check . && QT_QPA_PLATFORM=offscreen pytest
 ```

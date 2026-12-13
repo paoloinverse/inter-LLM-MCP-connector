@@ -42,13 +42,10 @@ First release. Kernel contract v1; Apache-2.0; Python 3.11+.
     per-provider guides (`docs/providers/`), security guide, troubleshooting,
     packaging guide, E2E checklist, kernel schema change policy, and an updated
     GUI manual checklist.
-  * **CI (prepared, parked).** The workflow installs `.[dev,gui]` (the `[dev]`
-    extra does not include PySide6), the Qt offscreen runtime libraries, runs
-    ruff + pytest on Python 3.11–3.13, and builds/installs the wheel in a clean
-    venv in a second job. It is parked at `pending-ci/ci.yml`: the repository
-    PAT still lacks GitHub's `workflow` scope, so pushing
-    `.github/workflows/ci.yml` is rejected. Commit it with a workflow-scoped
-    token.
+  * **CI.** `.github/workflows/ci.yml` installs `.[dev,gui]` (the `[dev]` extra
+    does not include PySide6), the Qt offscreen runtime libraries, runs ruff +
+    pytest on Python 3.11–3.13, and builds/installs the wheel in a clean venv in
+    a second job. It triggers on pull requests and on pushes to `main`.
   * **License decision:** Apache-2.0 (permissive, patent grant; compatible with
     the bundled SDKs).
 - SP-07: PySide6 control plane (spec §8, §9 Phase 4; plans/SP-07) — kernel schema
