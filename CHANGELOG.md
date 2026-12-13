@@ -329,6 +329,17 @@ First release. Kernel contract v1; Apache-2.0; Python 3.11+.
   future `subagent-mcp config` command, and the `core.errors` exception family.
 
 ### Fixed
+- SP-08: **Gemini adapter, found by the first live API run** - `HttpOptions.timeout`
+  is in milliseconds, but the adapter passed `timeout_sec` unchanged, so every
+  real call carried a ~300 ms deadline and was rejected with "Manually set
+  deadline 1s is too short. Minimum allowed deadline is 10s." The timeout is now
+  `timeout_sec * 1000` with a 10 s floor; two regression tests pin the value the
+  SDK actually receives.
+- SP-08: **Gemini adapter, found by the first live API run** - output tokens were
+  read from a non-existent `usage_metadata.response_token_count`, so every real
+  Gemini response reported `output_tokens=0` (and the GUI/`/queries` telemetry
+  with it). It now reads `candidates_token_count`, keeping the old name as a
+  fallback.
 - SP-08: operator cancel (Admin API / GUI) no longer makes the MCP SDK's modern
   streamable-HTTP writer index an empty result list and answer 500; the client now
   receives a normal `is_error` tool result (see the SP-08 entry above).

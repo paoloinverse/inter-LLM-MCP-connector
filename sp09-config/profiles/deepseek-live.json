@@ -1,0 +1,31 @@
+{
+  "id": "deepseek-live",
+  "name": "DeepSeek live",
+  "provider": "deepseek",
+  "connection": {
+    "base_url": "https://api.deepseek.com",
+    "model": "deepseek-flash",
+    "timeout_sec": 300.0,
+    "max_concurrency": 5
+  },
+  "response_policy": {
+    "include_thinking_default": false,
+    "allow_client_override": true
+  },
+  "defaults": {
+    "temperature": null,
+    "top_p": null,
+    "top_k": null,
+    "max_tokens": null,
+    "frequency_penalty": null,
+    "presence_penalty": null,
+    "stop": null,
+    "reasoning_effort": null,
+    "thinking_budget": null,
+    "seed": null,
+    "response_format": null,
+    "system_prompt": null
+  },
+  "schema_version": 1,
+  "keyring_ref": "keyring://subagent-mcp/deepseek-live"
+}

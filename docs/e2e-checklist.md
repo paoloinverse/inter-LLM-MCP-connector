@@ -134,15 +134,37 @@ Options:
 * `SUBAGENT_MCP_SMOKE_MODEL_OPENAI` (and `_DEEPSEEK`, `_ANTHROPIC`, `_GEMINI`) pins a model; otherwise a cheap model is chosen from the live listing.
 * `SUBAGENT_MCP_SMOKE_MULTIMODAL=1` also sends a 1x1 PNG to providers whose adapter advertises vision.
 
-Each provider test does one model listing and one short completion. Record the
-models used and the date in this table when you run it:
+Each provider test does one model listing and one short completion. The model is
+picked from the live listing (`*-latest` alias first, then the provider hint,
+skipping TTS/image/embedding models) and the test walks up to four candidates,
+because providers keep retired ids in their listings - Gemini still lists
+`gemini-2.5-flash`, which now answers 404 "no longer available to new users".
+Record the models used and the date in this table when you run it:
 
 | Provider | Model | Text | Image | Date | Notes |
 | :-- | :-- | :-- | :-- | :-- | :-- |
-| OpenAI | | | | | |
-| DeepSeek | | | | | |
-| Anthropic | | | | | |
-| Gemini | | | | | |
+| OpenAI | | | | | no key supplied yet |
+| DeepSeek | `deepseek-flash` | pass | n/a (adapter is text-only) | 2026-12-13 | reply `pong`, 38 in / 19 out tokens incl. 16 thinking |
+| Anthropic | | | | | no key supplied yet |
+| Gemini | `gemini-3.1-flash-lite` | pass | pass | 2026-12-13 | reply `pong`; 1x1 PNG -> "The image is completely black."; `gemini-2.5-flash` is retired for new accounts |
+
+### Live end-to-end run (daemon + MCP client + real API)
+
+On 2026-12-13 the whole stack was driven against both live providers: daemon
+started with `--daemon` and `SUBAGENT_MCP_KEYRING_BACKEND=memory` (no OS keyring
+in the sandbox), profiles and keys created through the Admin API, then
+`query_subagent` over a real MCP Streamable HTTP session.
+
+| Profile | Model | Result | Usage | Latency |
+| :-- | :-- | :-- | :-- | :-- |
+| `deepseek-live` | `deepseek-flash` | `live ok` | 38 in / 20 out (17 thinking) | 0.82 s |
+| `gemini-live` | `gemini-3.1-flash-lite` | `Live ok.` | 9 in / 3 out | 0.78 s |
+
+`/queries` reported `completed: 2`, the MCP session survived for a second call,
+and the daemon exited 0 on SIGTERM. This run found and fixed two Gemini adapter
+bugs that the offline fakes could not see: the SDK timeout is in milliseconds
+(every live call was rejected with "deadline 1s is too short") and the output
+token count is `candidates_token_count` (it always reported 0).
 
 ## 6. Acceptance summary
 
