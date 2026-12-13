@@ -67,7 +67,7 @@ Warnings are not errors: the call still runs, and the adjustments appear in
 extra and the MIME router turns the PDF into a text attachment instead:
 
   ```bash
-  pip install "subagent-mcp[extract]"
+  pip install -e ".[extract]"   # from the checkout; not on PyPI yet
   ```
 
 * **Video** - not supported by this adapter (use Gemini).

@@ -21,10 +21,14 @@ for the append-only status log.
 1. **Install** (Python 3.11+):
 
    ```bash
-   pip install "subagent-mcp[gui]"
+   git clone https://github.com/paoloinverse/inter-LLM-MCP-connector.git
+   cd inter-LLM-MCP-connector
+   pip install -e ".[gui]"
    ```
 
-   From a checkout instead of the published package: `pip install -e ".[gui]"`.
+   > **Not on PyPI yet.** `pip install "subagent-mcp[gui]"` is the name this
+   > project publishes under; until the first upload, install from the checkout
+   > (above) or from a built wheel (`pip install "dist/subagent_mcp-0.1.0-py3-none-any.whl[gui]"`).
 
 2. **Start the control plane**:
 
@@ -49,9 +53,10 @@ for the append-only status log.
 
 ### B. Headless (server, CI, no Qt)
 
-```bash
-pip install subagent-mcp
+From the checkout above, `pip install -e .` installs the daemon + CLI without Qt
+(`pip install -e ".[extract]"` adds PDF/DOCX text extraction).
 
+```bash
 # 1. Create a profile (the id is a slug of the name; first profile becomes active)
 subagent-mcp config profiles create "OpenAI fast" --provider openai --model gpt-4o-mini
 
@@ -192,7 +197,7 @@ bounded queue and are told how many events were dropped.
 ## Control plane (GUI)
 
 ```bash
-pip install "subagent-mcp[gui]"   # adds PySide6
+pip install -e ".[gui]"           # from the checkout; adds PySide6
 subagent-mcp --gui                # adopts a running daemon, or starts one
 subagent-mcp-gui                  # same, via the GUI script entry point
 ```

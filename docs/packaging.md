@@ -5,21 +5,26 @@ Python **3.11+**.
 
 ## Install
 
+**Not on PyPI yet** - 0.1.0 ships from the repository (or a wheel built from it).
+`subagent-mcp` is the name the project publishes under; the commands below use
+the same extras against a checkout.
+
 ```bash
 # Core daemon + CLI (no GUI)
-pip install subagent-mcp
+pip install -e .
 
 # With the PySide6 control plane
-pip install "subagent-mcp[gui]"
+pip install -e ".[gui]"
 
 # With PDF/DOCX text extraction for providers without native support
-pip install "subagent-mcp[extract]"
+pip install -e ".[extract]"
 
 # Everything, including test tools
-pip install "subagent-mcp[gui,extract,dev]"
+pip install -e ".[gui,extract,dev]"
 ```
 
-From a checkout: `pip install -e ".[gui,extract]"` (what the quickstart uses).
+Once published, the equivalent commands are `pip install subagent-mcp`,
+`pip install "subagent-mcp[gui]"`, and so on.
 From a built wheel: `pip install "dist/subagent_mcp-0.1.0-py3-none-any.whl[gui]"`.
 
 | Extra | Adds | When |
