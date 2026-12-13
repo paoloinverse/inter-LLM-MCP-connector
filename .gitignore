@@ -26,3 +26,6 @@ htmlcov/
 
 # --- Local runtime artifacts ---
 *.local.json
+# Scratch config dirs a daemon creates when started with a relative
+# --config-dir from the repo root (e2e/live runs); never part of the project.
+sp*-config/
